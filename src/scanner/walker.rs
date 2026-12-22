@@ -12,14 +12,13 @@ use rayon::prelude::*;
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
 
 use super::targets::{FileEntry, ScanItem, ScanTarget};
+use crate::common::cancel::{CancelToken, Operation};
 use crate::common::{apfs, permissions};
-use crate::ffi::CANCEL_FLAG;
 
 /// Aggregate statistics for a file or directory tree.
 #[derive(Debug, Clone, Copy, Default)]
@@ -45,14 +44,26 @@ impl DirStats {
     }
 }
 
-/// Tracks multiply-linked files so each inode is counted once per scan.
+/// Tracks multiply-linked files so each inode is counted once per scan, and
+/// carries the operation (if any) whose cancellation stops the walk.
 #[derive(Debug, Default)]
-pub struct LinkTracker(Mutex<HashSet<(u64, u64)>>);
+pub struct LinkTracker {
+    seen: Mutex<HashSet<(u64, u64)>>,
+    cancel: CancelToken,
+}
 
 impl LinkTracker {
+    /// A tracker for a walk that `op` can cancel. `default()` can't be cancelled.
+    pub fn cancellable(op: Operation) -> Self {
+        Self {
+            seen: Mutex::default(),
+            cancel: CancelToken::of(op),
+        }
+    }
+
     /// Returns true the first time this (device, inode) pair is seen.
     pub fn first_sighting(&self, dev: u64, ino: u64) -> bool {
-        self.0
+        self.seen
             .lock()
             .map(|mut s| s.insert((dev, ino)))
             .unwrap_or(true)
@@ -61,7 +72,7 @@ impl LinkTracker {
 
 /// Has the user asked to cancel the current scan?
 pub fn cancelled() -> bool {
-    CANCEL_FLAG.load(Ordering::Relaxed)
+    Operation::Scan.is_cancelled()
 }
 
 fn file_sizes(
@@ -108,7 +119,7 @@ pub fn dir_stats_with(path: &Path, links: &LinkTracker, clone_aware: bool) -> Di
         .into_iter()
         .filter_map(|e| e.ok())
     {
-        if cancelled() {
+        if links.cancel.is_cancelled() {
             break;
         }
         let emd = match entry.metadata() {
@@ -383,7 +394,7 @@ fn older_than(t: Option<SystemTime>, threshold: Duration) -> bool {
 /// install markers inside `node_modules`, not from the folder's own mtime.
 pub fn find_node_modules(search_roots: &[PathBuf], stale_days: u32) -> Vec<FileEntry> {
     let threshold = Duration::from_secs(stale_days as u64 * 86_400);
-    let links = LinkTracker::default();
+    let links = LinkTracker::cancellable(Operation::Scan);
 
     let mut found: Vec<PathBuf> = Vec::new();
     for root in search_roots {
@@ -452,7 +463,7 @@ pub fn find_node_modules(search_roots: &[PathBuf], stale_days: u32) -> Vec<FileE
 /// project hasn't been touched in `stale_days`.
 pub fn find_venvs(search_roots: &[PathBuf], stale_days: u32) -> Vec<FileEntry> {
     let threshold = Duration::from_secs(stale_days as u64 * 86_400);
-    let links = LinkTracker::default();
+    let links = LinkTracker::cancellable(Operation::Scan);
     let venv_names = [".venv", "venv", ".env", "env"];
 
     let mut found: Vec<PathBuf> = Vec::new();

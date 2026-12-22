@@ -154,9 +154,11 @@ pub fn execute(
     // Shortest paths first so nested duplicates can be dropped.
     accepted.sort_by_key(|a| a.0.as_os_str().len());
     let mut kept: Vec<(PathBuf, DeleteRequest)> = Vec::new();
+    let mut kept_paths: std::collections::HashSet<PathBuf> = Default::default();
     for (norm, req) in accepted {
-        let nested = kept.iter().any(|(k, _)| norm == *k || norm.starts_with(k));
-        if !nested {
+        // `ancestors` includes the path itself, so exact repeats are dropped too.
+        if !norm.ancestors().any(|a| kept_paths.contains(a)) {
+            kept_paths.insert(norm.clone());
             kept.push((norm, req));
         }
     }
@@ -242,29 +244,28 @@ pub fn execute(
             .map(|m| m.is_dir())
             .unwrap_or(false);
 
-        let (staged_path, result) = if soft {
-            let staged = staging::staged_path_for(&files_dir, index + 1, &norm);
-            let r = staging::stage_single_path(&norm, &staged);
-            (Some(staged), r)
-        } else {
-            (None, staging::remove_tree(&norm))
+        let staged_path = soft.then(|| staging::staged_path_for(&files_dir, index + 1, &norm));
+        let item = ManifestItem {
+            original_path: norm.clone(),
+            staged_path: staged_path.clone(),
+            size_bytes: req.size_bytes,
+            category: req.category.clone(),
+            safety: req.safety.clone(),
+            is_dir,
+            success: true,
+            error: None,
+        };
+        let result = match &staged_path {
+            // Journal first: if we crash right after the move, undo still knows
+            // where the item came from. No journal, no move.
+            Some(staged) => manifest
+                .journal_append(&item)
+                .and_then(|_| staging::stage_single_path(&norm, staged)),
+            None => staging::remove_tree(&norm),
         };
 
         match result {
             Ok(()) => {
-                let item = ManifestItem {
-                    original_path: norm.clone(),
-                    staged_path: staged_path.clone(),
-                    size_bytes: req.size_bytes,
-                    category: req.category.clone(),
-                    safety: req.safety.clone(),
-                    is_dir,
-                    success: true,
-                    error: None,
-                };
-                if soft {
-                    let _ = manifest.journal_append(&item);
-                }
                 manifest.add_item(item);
                 report.removed_paths.push(norm.clone());
                 if soft {
@@ -298,7 +299,8 @@ pub fn execute(
             }
         }
 
-        if soft && (index + 1) % 50 == 0 {
+        // The journal already protects every item; this only bounds its replay.
+        if soft && (index + 1) % 500 == 0 {
             let _ = manifest.save();
         }
         if let Some(ref pb) = pb {

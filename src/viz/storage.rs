@@ -1,5 +1,6 @@
 use colored::*;
-use std::path::{Path, PathBuf};
+use rayon::prelude::*;
+use std::path::PathBuf;
 
 use crate::common::format;
 use crate::scanner::walker;
@@ -35,66 +36,53 @@ pub struct DiskUsage {
     pub mount_point: String,
 }
 
-/// Analyze disk usage and categorize by directory
+/// Capacity of the startup disk (total, used, available). Instant.
+pub fn volume_usage() -> (u64, u64, u64) {
+    let (total, available) = get_disk_info("/");
+    (total, total.saturating_sub(available), available)
+}
+
+/// Analyze disk usage and categorize by directory. Walks every category, which
+/// can take a while; use [`volume_usage`] for just the totals.
 pub fn analyze_disk_usage() -> DiskUsage {
     let home = dirs::home_dir().unwrap_or_default();
+    let (total, used, available) = volume_usage();
 
-    // Get disk capacity info using `df`
-    let (total, available) = get_disk_info("/");
-    let used = total.saturating_sub(available);
-
-    // Scan major categories
-    let mut categories = Vec::new();
-
-    let scan_targets: Vec<(&str, &str, PathBuf, CategoryColor)> = vec![
+    use CategoryColor::*;
+    let mut targets: Vec<(String, &'static str, PathBuf, CategoryColor)> = [
+        ("Applications", "📱", PathBuf::from("/Applications"), Blue),
+        ("Documents", "📄", home.join("Documents"), Green),
+        ("Desktop", "🖥️", home.join("Desktop"), Cyan),
+        ("Downloads", "📥", home.join("Downloads"), Yellow),
+        ("Pictures", "🖼️", home.join("Pictures"), Magenta),
+        ("Music", "🎵", home.join("Music"), Cyan),
+        ("Movies", "🎬", home.join("Movies"), Red),
+        ("Developer", "🔧", home.join("Developer"), Green),
         (
-            "Applications",
-            "📱",
-            PathBuf::from("/Applications"),
-            CategoryColor::Blue,
+            "Developer Tools Data",
+            "🔨",
+            home.join("Library/Developer"),
+            Green,
         ),
+        ("Library Caches", "📁", home.join("Library/Caches"), Yellow),
         (
-            "Documents",
-            "📄",
-            home.join("Documents"),
-            CategoryColor::Green,
-        ),
-        ("Desktop", "🖥️", home.join("Desktop"), CategoryColor::Cyan),
-        (
-            "Downloads",
-            "📥",
-            home.join("Downloads"),
-            CategoryColor::Yellow,
-        ),
-        (
-            "Pictures",
-            "🖼️",
-            home.join("Pictures"),
-            CategoryColor::Magenta,
-        ),
-        ("Music", "🎵", home.join("Music"), CategoryColor::Cyan),
-        ("Movies", "🎬", home.join("Movies"), CategoryColor::Red),
-        (
-            "Developer",
-            "🔧",
-            home.join("Developer"),
-            CategoryColor::Green,
-        ),
-        (
-            "Library Caches",
-            "📁",
-            home.join("Library/Caches"),
-            CategoryColor::Yellow,
+            "App Containers",
+            "📦",
+            home.join("Library/Containers"),
+            White,
         ),
         (
             "Library App Support",
             "📁",
             home.join("Library/Application Support"),
-            CategoryColor::White,
+            White,
         ),
-    ];
+    ]
+    .into_iter()
+    .map(|(name, icon, path, color)| (name.to_string(), icon, path, color))
+    .collect();
 
-    // Also check common dev directories
+    // The folder where projects live, if there is one with a common name.
     let dev_dirs = [
         "Projects",
         "projects",
@@ -105,38 +93,22 @@ pub fn analyze_disk_usage() -> DiskUsage {
         "workspace",
         "dev",
     ];
-    let mut found_dev = false;
-
-    for dir_name in &dev_dirs {
-        let dir = home.join(dir_name);
-        if dir.exists() && !found_dev {
-            categories.push(UsageCategory {
-                name: format!("~/{}", dir_name),
-                icon: "💻",
-                path: dir.clone(),
-                size: quick_dir_size(&dir),
-                color: CategoryColor::Green,
-            });
-            found_dev = true;
-        }
+    if let Some(name) = dev_dirs.iter().find(|d| home.join(d).is_dir()) {
+        targets.push((format!("~/{}", name), "💻", home.join(name), Green));
     }
 
-    for (name, icon, path, color) in scan_targets {
-        if path.exists() {
-            let size = quick_dir_size(&path);
-            if size > 0 {
-                categories.push(UsageCategory {
-                    name: name.to_string(),
-                    icon,
-                    path,
-                    size,
-                    color,
-                });
-            }
-        }
-    }
-
-    // Sort by size descending
+    let mut categories: Vec<UsageCategory> = targets
+        .into_par_iter()
+        .filter(|(_, _, path, _)| path.exists())
+        .map(|(name, icon, path, color)| UsageCategory {
+            size: walker::dir_size(&path),
+            name,
+            icon,
+            path,
+            color,
+        })
+        .filter(|c| c.size > 0)
+        .collect();
     categories.sort_by(|a, b| b.size.cmp(&a.size));
 
     DiskUsage {
@@ -146,11 +118,6 @@ pub fn analyze_disk_usage() -> DiskUsage {
         categories,
         mount_point: "/".to_string(),
     }
-}
-
-/// Quick directory size (only top-level, not deeply recursive for speed)
-fn quick_dir_size(path: &Path) -> u64 {
-    walker::dir_size(path)
 }
 
 /// Get disk total and available space using statvfs-style approach
@@ -223,7 +190,17 @@ pub fn print_viz(usage: &DiskUsage) {
     println!("{}", "─".repeat(65).dimmed());
     println!();
 
-    let max_size = usage.categories.first().map(|c| c.size).unwrap_or(1);
+    // Bars are relative to the largest row, "Other" included — it is often the
+    // largest, and the only one when no category could be measured.
+    let categorized: u64 = usage.categories.iter().map(|c| c.size).sum();
+    let other = usage.used.saturating_sub(categorized);
+    let max_size = usage
+        .categories
+        .first()
+        .map(|c| c.size)
+        .unwrap_or(0)
+        .max(other)
+        .max(1);
 
     for cat in &usage.categories {
         let frac = cat.size as f64 / max_size as f64;
@@ -255,8 +232,6 @@ pub fn print_viz(usage: &DiskUsage) {
     }
 
     // "Other" category
-    let categorized: u64 = usage.categories.iter().map(|c| c.size).sum();
-    let other = usage.used.saturating_sub(categorized);
     if other > 0 {
         let pct = if usage.total_capacity > 0 {
             (other as f64 / usage.total_capacity as f64) * 100.0

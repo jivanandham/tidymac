@@ -239,9 +239,23 @@ impl CleanManifest {
         Ok(())
     }
 
+    /// Folder of a session. The id becomes part of a path that may be deleted,
+    /// so anything that isn't a plain name (`..`, `/`, empty) is rejected.
+    pub fn session_dir(session_id: &str) -> Result<PathBuf> {
+        let plain = !session_id.is_empty()
+            && !session_id.starts_with('.')
+            && session_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !plain {
+            anyhow::bail!("Invalid session id: '{}'", session_id);
+        }
+        Ok(Config::staging_dir().join(session_id))
+    }
+
     /// Load a manifest from a session directory
     pub fn load_from_session(session_id: &str) -> Result<Self> {
-        let manifest_path = Config::staging_dir().join(session_id).join("manifest.json");
+        let manifest_path = Self::session_dir(session_id)?.join("manifest.json");
 
         if !manifest_path.exists() {
             anyhow::bail!("Session '{}' not found", session_id);
@@ -262,6 +276,8 @@ impl CleanManifest {
     }
 
     /// Merge journal entries that aren't in the manifest yet (after a crash).
+    /// Entries are journaled before the move, so only those that really
+    /// reached the staging folder count.
     pub fn recover_from_journal(&mut self) {
         let journal = self.journal_path();
         let contents = match std::fs::read_to_string(&journal) {
@@ -272,7 +288,11 @@ impl CleanManifest {
             self.items.iter().map(|i| i.original_path.clone()).collect();
         for line in contents.lines() {
             if let Ok(item) = serde_json::from_str::<ManifestItem>(line) {
-                if !known.contains(&item.original_path) {
+                let staged = item
+                    .staged_path
+                    .as_ref()
+                    .is_some_and(|p| std::fs::symlink_metadata(p).is_ok());
+                if staged && !known.contains(&item.original_path) {
                     self.add_item(item);
                 }
             }
@@ -298,29 +318,27 @@ impl CleanManifest {
                 continue;
             }
 
-            let manifest_path = path.join("manifest.json");
-            if !manifest_path.exists() {
-                continue;
-            }
-
-            if let Ok(contents) = std::fs::read_to_string(&manifest_path) {
-                if let Ok(manifest) = serde_json::from_str::<CleanManifest>(&contents) {
-                    let staged_size = crate::scanner::walker::dir_size(&path);
-                    let is_expired = manifest.is_expired();
-                    sessions.push(SessionSummary {
-                        session_id: manifest.session_id.clone(),
-                        timestamp: manifest.timestamp,
-                        profile: manifest.profile.clone(),
-                        mode: manifest.mode.clone(),
-                        total_bytes: manifest.total_bytes,
-                        total_files: manifest.total_files,
-                        staged_size,
-                        expires_at: manifest.expires_at,
-                        restored: manifest.restored,
-                        is_expired,
-                    });
+            // Goes through load_from_session so interrupted cleans are recovered.
+            let id = entry.file_name().to_string_lossy().to_string();
+            let manifest = match Self::load_from_session(&id) {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!("Skipping undo session {}: {}", id, e);
+                    continue;
                 }
-            }
+            };
+            sessions.push(SessionSummary {
+                session_id: id,
+                timestamp: manifest.timestamp,
+                profile: manifest.profile.clone(),
+                mode: manifest.mode.clone(),
+                total_bytes: manifest.total_bytes,
+                total_files: manifest.total_files,
+                staged_size: crate::scanner::walker::dir_size(&path),
+                expires_at: manifest.expires_at,
+                restored: manifest.restored,
+                is_expired: manifest.is_expired(),
+            });
         }
 
         // Sort by timestamp descending (most recent first)
@@ -328,10 +346,13 @@ impl CleanManifest {
         Ok(sessions)
     }
 
-    /// Get the most recent session ID
+    /// Get the most recent session that can still be undone.
     pub fn most_recent_session() -> Result<Option<String>> {
         let sessions = Self::list_sessions()?;
-        Ok(sessions.first().map(|s| s.session_id.clone()))
+        Ok(sessions
+            .into_iter()
+            .find(|s| !s.restored)
+            .map(|s| s.session_id))
     }
 
     /// Mark this session as restored

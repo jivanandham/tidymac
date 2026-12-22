@@ -4,10 +4,9 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::ffi::CANCEL_FLAG;
+use crate::common::cancel::Operation;
 
 /// Size of the quick hash prefix (first 4KB)
 const QUICK_HASH_SIZE: usize = 4096;
@@ -85,7 +84,7 @@ pub fn group_by_size(files: &[PathBuf]) -> std::collections::HashMap<u64, Vec<Pa
     ));
 
     files.par_iter().for_each(|path| {
-        if CANCEL_FLAG.load(Ordering::Relaxed) {
+        if Operation::Duplicates.is_cancelled() {
             return;
         }
         if let Ok(meta) = std::fs::metadata(path) {
@@ -110,7 +109,7 @@ pub fn group_by_quick_hash(files: &[PathBuf]) -> std::collections::HashMap<Strin
     ));
 
     files.par_iter().for_each(|path| {
-        if CANCEL_FLAG.load(Ordering::Relaxed) {
+        if Operation::Duplicates.is_cancelled() {
             return;
         }
         // Unreadable files are skipped.
@@ -134,7 +133,7 @@ pub fn group_by_full_hash(files: &[PathBuf]) -> std::collections::HashMap<String
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES));
 
     files.par_iter().for_each(|path| {
-        if CANCEL_FLAG.load(Ordering::Relaxed) {
+        if Operation::Duplicates.is_cancelled() {
             return;
         }
 

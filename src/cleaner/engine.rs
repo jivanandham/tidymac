@@ -161,7 +161,7 @@ pub fn check_staging_health() -> Result<StagingHealth> {
 }
 
 /// Health status of the staging area
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct StagingHealth {
     pub total_size: u64,
     pub session_count: usize,

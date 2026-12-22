@@ -151,11 +151,13 @@ fn run(cmd: &mut std::process::Command, label: &str) -> Result<String> {
 pub fn execute(action: &ToolAction) -> Result<String> {
     match action {
         ToolAction::DockerPrune => {
-            let report = super::docker::prune_dangling(false)?;
+            let report = super::docker::prune(false)?;
             if report.errors.is_empty() {
                 Ok(format!(
-                    "docker prune: {} containers, {} images, {} volumes removed",
-                    report.containers_removed, report.images_removed, report.volumes_removed
+                    "docker prune: {} containers and {} images removed, {} freed",
+                    report.containers_removed,
+                    report.images_removed,
+                    crate::common::format::format_size(report.bytes_freed)
                 ))
             } else {
                 anyhow::bail!("docker prune: {}", report.errors.join("; "))

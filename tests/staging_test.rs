@@ -259,9 +259,12 @@ fn test_requests_use_entries_never_the_root() {
 fn test_manifest_recovers_items_from_journal() {
     let mut manifest = CleanManifest::new("test", "soft_delete", 7);
     manifest.complete = false;
+    let staging = TempDir::new().unwrap();
+    let staged = staging.path().join("000001");
+    std::fs::write(&staged, "x").unwrap();
     let item = ManifestItem {
         original_path: std::path::PathBuf::from("/tmp/tidymac-journal-test"),
-        staged_path: Some(std::path::PathBuf::from("/tmp/staged/000001")),
+        staged_path: Some(staged),
         size_bytes: 10,
         category: "Test".into(),
         safety: "Safe".into(),
@@ -270,6 +273,14 @@ fn test_manifest_recovers_items_from_journal() {
         error: None,
     };
     manifest.journal_append(&item).unwrap();
+    // Journaled, but the move never happened: must not be counted.
+    manifest
+        .journal_append(&ManifestItem {
+            original_path: std::path::PathBuf::from("/tmp/tidymac-journal-test-2"),
+            staged_path: Some(staging.path().join("000002")),
+            ..item.clone()
+        })
+        .unwrap();
     let mut loaded = manifest.clone();
     loaded.recover_from_journal();
     assert_eq!(loaded.items.len(), 1);

@@ -180,9 +180,13 @@ pub enum Commands {
 
     /// Docker disk usage and cleanup
     Docker {
-        /// Prune dangling images, stopped containers, and volumes
+        /// Remove stopped containers, dangling images and build cache
         #[arg(long)]
         prune: bool,
+
+        /// With --prune: also remove unused volumes (their data is lost)
+        #[arg(long, requires = "prune")]
+        volumes: bool,
 
         /// Preview what would be pruned
         #[arg(long)]

@@ -29,6 +29,15 @@ pub struct Config {
     #[serde(default = "default_stale_days")]
     pub stale_days: u32,
 
+    /// Use `stale_days` and `large_file_threshold_mb` above instead of each
+    /// profile's own thresholds. Set automatically when either is changed.
+    #[serde(default)]
+    pub use_custom_thresholds: bool,
+
+    /// Delete expired undo sessions when the app starts.
+    #[serde(default = "default_auto_purge")]
+    pub auto_purge_expired: bool,
+
     /// Paths to exclude from scanning
     #[serde(default)]
     pub exclude_paths: Vec<String>,
@@ -70,6 +79,9 @@ fn default_retention_days() -> u32 {
 fn default_large_file_mb() -> u64 {
     500
 }
+fn default_auto_purge() -> bool {
+    true
+}
 fn default_stale_days() -> u32 {
     30
 }
@@ -83,6 +95,8 @@ impl Default for Config {
             staging_retention_days: default_retention_days(),
             large_file_threshold_mb: default_large_file_mb(),
             stale_days: default_stale_days(),
+            use_custom_thresholds: false,
+            auto_purge_expired: default_auto_purge(),
             exclude_paths: Vec::new(),
             output_format: OutputFormat::Human,
         }
@@ -163,9 +177,62 @@ impl Config {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("Failed to create config dir: {}", dir.display()))?;
         let contents = toml::to_string_pretty(self).context("Failed to serialize config")?;
-        std::fs::write(&path, contents)
+        // Atomic: a crash must not leave a half-written (unparsable) config.
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, contents)
+            .and_then(|_| std::fs::rename(&tmp, &path))
             .with_context(|| format!("Failed to write config: {}", path.display()))?;
         Ok(())
+    }
+
+    /// Change one setting from its text form, validating it. Doesn't save.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        fn ranged<T>(key: &str, value: &str, min: T, max: T) -> Result<T>
+        where
+            T: std::str::FromStr + PartialOrd + std::fmt::Display,
+        {
+            match value.trim().parse::<T>() {
+                Ok(n) if n >= min && n <= max => Ok(n),
+                _ => anyhow::bail!("{} must be a whole number from {} to {}", key, min, max),
+            }
+        }
+        fn boolean(key: &str, value: &str) -> Result<bool> {
+            value
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("{} must be true or false", key))
+        }
+        match key {
+            "stale_days" => {
+                self.stale_days = ranged(key, value, 1, 3650)?;
+                self.use_custom_thresholds = true;
+            }
+            "large_file_threshold_mb" => {
+                self.large_file_threshold_mb = ranged(key, value, 1, 1_000_000)?;
+                self.use_custom_thresholds = true;
+            }
+            "use_custom_thresholds" => self.use_custom_thresholds = boolean(key, value)?,
+            "auto_purge_expired" => self.auto_purge_expired = boolean(key, value)?,
+            "staging_retention_days" => self.staging_retention_days = ranged(key, value, 1, 365)?,
+            "default_profile" => {
+                crate::profiles::loader::Profile::load(value)?;
+                self.default_profile = value.to_string();
+            }
+            "exclude_paths" => self.set_exclude_paths(value.split(',')),
+            _ => anyhow::bail!("Unknown config key: {}", key),
+        }
+        Ok(())
+    }
+
+    /// Replace the exclusion list, dropping blanks and duplicates.
+    pub fn set_exclude_paths<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+        self.exclude_paths.clear();
+        for p in paths {
+            let p = p.trim();
+            if !p.is_empty() && !self.exclude_paths.iter().any(|x| x == p) {
+                self.exclude_paths.push(p.to_string());
+            }
+        }
     }
 
     /// Initialize all TidyMac directories
@@ -229,6 +296,27 @@ mod tests {
         let decoded: Config = toml::from_str(&toml_str).unwrap();
         assert_eq!(decoded.version, 1);
         assert_eq!(decoded.default_profile, "quick_sweep");
+    }
+
+    #[test]
+    fn set_validates_and_enables_custom_thresholds() {
+        let mut c = Config::default();
+        assert!(c.set("staging_retention_days", "0").is_err());
+        assert!(c.set("stale_days", "soon").is_err());
+        assert!(c.set("default_profile", "no-such-profile").is_err());
+        assert!(c.set("nope", "1").is_err());
+        assert!(!c.use_custom_thresholds);
+        c.set("stale_days", "45").unwrap();
+        assert_eq!((c.stale_days, c.use_custom_thresholds), (45, true));
+        c.set("exclude_paths", " ~/a, ,~/b,~/a").unwrap();
+        assert_eq!(c.exclude_paths, vec!["~/a", "~/b"]);
+    }
+
+    #[test]
+    fn old_config_files_still_load() {
+        let c: Config = toml::from_str("version = 1\nstale_days = 10\n").unwrap();
+        assert!(!c.use_custom_thresholds);
+        assert!(c.auto_purge_expired);
     }
 
     #[test]

@@ -379,6 +379,13 @@ pub fn print_restore_report(report: &crate::cleaner::RestoreReport) {
         format_size_colored(report.restored_bytes),
     );
     println!("  📦 Session: {}", report.session_id.cyan());
+    if report.remaining > 0 {
+        println!(
+            "  {} {} item(s) are still in the undo area. Fix the errors below and run undo again.",
+            "⚠".yellow(),
+            report.remaining
+        );
+    }
 
     if !report.errors.is_empty() {
         println!();
@@ -1126,6 +1133,13 @@ pub fn print_docker_prune_report(report: &crate::scanner::docker::DockerPruneRep
             "    {} {} volumes removed",
             "✗".red(),
             report.volumes_removed
+        );
+    }
+    if report.bytes_freed > 0 {
+        println!(
+            "    {} freed {}",
+            "✓".green(),
+            format_size_colored(report.bytes_freed)
         );
     }
     if report.build_cache_cleared {

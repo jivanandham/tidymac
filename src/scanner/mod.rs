@@ -10,6 +10,10 @@ use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use std::time::Instant;
 
+use crate::common::cancel::Operation;
+use crate::common::config::Config;
+use crate::common::progress;
+
 use cache::ScanCache;
 use targets::{ScanResults, ScanTarget};
 
@@ -89,10 +93,13 @@ pub fn run_scan_with_cache(
     claimed.sort();
     claimed.dedup();
 
+    // An unreadable config is an error, not "no exclusions": the results may be
+    // cleaned, and that must never include a folder the user excluded.
+    let config = Config::load()?;
     let ctx = walker::WalkContext {
         claimed_roots: claimed,
-        config: crate::common::config::Config::load().ok(),
-        links: walker::LinkTracker::default(),
+        config: Some(config.clone()),
+        links: walker::LinkTracker::cancellable(Operation::Scan),
     };
 
     // 1. Targets (cache hits first)
@@ -133,14 +140,18 @@ pub fn run_scan_with_cache(
         to_scan.push(target);
     }
 
+    let _progress = progress::start(to_scan.len() + total_steps - 1);
     let scanned: Vec<targets::ScanItem> = to_scan
         .par_iter()
         .filter_map(|t| {
-            let mut item = walker::walk_target_with(t, &ctx);
-            if item.tool_action.is_some() && !tools::estimate(&mut item) {
+            if walker::cancelled() {
                 return None;
             }
-            Some(item)
+            progress::phase(&t.name);
+            let mut item = walker::walk_target_with(t, &ctx);
+            let usable = item.tool_action.is_none() || tools::estimate(&mut item);
+            progress::step(if usable { item.size_bytes } else { 0 });
+            usable.then_some(item)
         })
         .collect();
 
@@ -165,7 +176,10 @@ pub fn run_scan_with_cache(
         if let Some(ref pb) = pb {
             pb.set_message("Looking for stale node_modules...");
         }
-        let nm_item = dev_detector::scan_node_modules(stale_days);
+        progress::phase("Stale node_modules");
+        let mut nm_item = dev_detector::scan_node_modules(stale_days);
+        drop_excluded(&mut nm_item, &config);
+        progress::step(nm_item.size_bytes);
         if nm_item.size_bytes > 0 {
             results.items.push(nm_item);
         }
@@ -173,7 +187,10 @@ pub fn run_scan_with_cache(
             pb.inc(1);
             pb.set_message("Looking for stale Python venvs...");
         }
-        let venv_item = dev_detector::scan_venvs(stale_days);
+        progress::phase("Stale Python environments");
+        let mut venv_item = dev_detector::scan_venvs(stale_days);
+        drop_excluded(&mut venv_item, &config);
+        progress::step(venv_item.size_bytes);
         if venv_item.size_bytes > 0 {
             results.items.push(venv_item);
         }
@@ -188,7 +205,10 @@ pub fn run_scan_with_cache(
             pb.set_message("Looking for large files...");
         }
         let home = dirs::home_dir().unwrap_or_default();
-        let large_files = walker::find_large_files(&home, threshold);
+        progress::phase("Large files");
+        let mut large_files = walker::find_large_files(&home, threshold);
+        large_files.retain(|f| !config.is_excluded(&f.path));
+        progress::step(large_files.iter().map(|f| f.size_bytes).sum());
         if !large_files.is_empty() {
             let total_size: u64 = large_files.iter().map(|f| f.size_bytes).sum();
             results.items.push(targets::ScanItem {
@@ -236,4 +256,13 @@ pub fn run_scan_with_cache(
     }
 
     Ok(results)
+}
+
+/// Remove entries the user excluded and recompute the totals. For items whose
+/// entries come from project searches rather than from [`walker::walk_target_with`].
+fn drop_excluded(item: &mut targets::ScanItem, config: &Config) {
+    item.files.retain(|f| !config.is_excluded(&f.path));
+    item.size_bytes = item.files.iter().map(|f| f.size_bytes).sum();
+    item.reclaimable_bytes = item.size_bytes;
+    item.file_count = item.files.len();
 }

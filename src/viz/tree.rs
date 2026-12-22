@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::common::cancel::Operation;
 use crate::scanner::walker::{self, LinkTracker};
 
 /// One node of the disk map.
@@ -43,7 +44,7 @@ impl Default for TreeOptions {
 
 /// Build a size tree rooted at `root`. Never crosses onto another volume.
 pub fn build_tree(root: &Path, opts: TreeOptions) -> TreeNode {
-    let links = LinkTracker::default();
+    let links = LinkTracker::cancellable(Operation::DiskMap);
     let dev = std::fs::symlink_metadata(root)
         .map(|m| m.dev())
         .unwrap_or(0);
@@ -95,6 +96,19 @@ fn node_for(
             .collect(),
         Err(_) => Vec::new(),
     };
+
+    if Operation::DiskMap.is_cancelled() {
+        return TreeNode {
+            name,
+            path: path.to_path_buf(),
+            size: 0,
+            reclaimable: 0,
+            files: 0,
+            is_dir: true,
+            is_other: false,
+            children: Vec::new(),
+        };
+    }
 
     let mut children: Vec<TreeNode> = children_paths
         .par_iter()

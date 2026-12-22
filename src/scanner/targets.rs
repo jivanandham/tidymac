@@ -128,7 +128,7 @@ impl std::fmt::Display for Category {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolAction {
-    /// `docker container/image/volume/builder prune -f`
+    /// `docker container/image/builder prune -f` (never volumes)
     DockerPrune,
     /// `xcrun simctl delete unavailable`
     SimctlDeleteUnavailable,
@@ -141,7 +141,7 @@ pub enum ToolAction {
 impl ToolAction {
     pub fn command_line(&self) -> &'static str {
         match self {
-            ToolAction::DockerPrune => "docker container/image/volume/builder prune -f",
+            ToolAction::DockerPrune => "docker container/image/builder prune -f",
             ToolAction::SimctlDeleteUnavailable => "xcrun simctl delete unavailable",
             ToolAction::SimctlDeletePreviews => "xcrun simctl --set previews delete all",
             ToolAction::GoCleanModcache => "go clean -modcache",
@@ -477,7 +477,7 @@ pub fn developer_targets() -> Vec<ScanTarget> {
             Category::DevCache(DevTool::Docker),
             &[],
             SafetyLevel::Caution,
-            "Stopped containers, dangling images, unused anonymous volumes and build cache (via docker prune)",
+            "Stopped containers, dangling images and build cache (via docker prune). Volumes are kept.",
         )
         .tool(ToolAction::DockerPrune),
         ScanTarget::simple(

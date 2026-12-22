@@ -176,9 +176,12 @@ pub fn install(
         .output()
         .context("Failed to run launchctl")?;
     if !out.status.success() {
-        tracing::warn!(
-            "launchctl bootstrap: {}",
-            String::from_utf8_lossy(&out.stderr)
+        // Don't leave a file behind that looks like a working schedule.
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(status_path());
+        anyhow::bail!(
+            "launchd refused the schedule: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
         );
     }
 
@@ -217,7 +220,7 @@ pub fn status() -> Option<ScheduleStatus> {
 
 /// Run a dry-run scan and save it as a report. Returns the report path.
 pub fn write_report(profile_name: &str) -> Result<(PathBuf, ReportSummary)> {
-    let profile = crate::profiles::loader::Profile::load(profile_name)?;
+    let profile = crate::profiles::loader::Profile::load_with_config(profile_name)?;
     let results = crate::scanner::run_scan(
         &profile.enabled_targets(),
         false,

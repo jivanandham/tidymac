@@ -149,8 +149,14 @@ pub fn find_duplicates(config: &DupConfig) -> Result<DupResults> {
                 })
                 .collect();
 
-            // Sort by size descending (largest = suggested keeper)
-            members.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+            // The first member is the suggested keeper: largest, then the
+            // shortest path, then alphabetical — the same on every run.
+            members.sort_by(|a, b| {
+                b.size_bytes
+                    .cmp(&a.size_bytes)
+                    .then_with(|| a.path.as_os_str().len().cmp(&b.path.as_os_str().len()))
+                    .then_with(|| a.path.cmp(&b.path))
+            });
             // APFS clones share blocks: deleting one frees only its private
             // bytes, so count those instead of the full size.
             let wasted: u64 = members

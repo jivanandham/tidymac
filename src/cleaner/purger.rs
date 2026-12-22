@@ -64,7 +64,7 @@ pub fn purge_expired() -> Result<PurgeReport> {
 
 /// Purge a specific session by ID
 pub fn purge_session(session_id: &str) -> Result<u64> {
-    let session_dir = Config::staging_dir().join(session_id);
+    let session_dir = CleanManifest::session_dir(session_id)?;
 
     if !session_dir.exists() {
         anyhow::bail!("Session '{}' not found", session_id);
@@ -176,14 +176,14 @@ pub fn purge_plist_path() -> PathBuf {
 }
 
 /// Report from a purge operation
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct PurgeReport {
     pub purged_sessions: Vec<PurgedSession>,
     pub total_bytes_freed: u64,
     pub errors: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct PurgedSession {
     pub session_id: String,
     pub bytes_freed: u64,

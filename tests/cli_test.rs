@@ -273,3 +273,67 @@ fn test_apps_remove_requires_exact_match() {
                 .or(predicate::str::contains("No app found")),
         );
 }
+
+// ─── JSON mode ───────────────────────────────────────────────────────────────
+
+/// `--format json` promises that stdout is one JSON document, whatever the state.
+/// Read-only commands only.
+#[test]
+fn test_json_mode_prints_only_json() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("Library/Caches")).unwrap();
+    for command in [
+        "scan",
+        "scan --no-cache",
+        "clean --dry-run",
+        "viz",
+        "map",
+        "dup",
+        "privacy scan",
+        "privacy clean --dry-run",
+        "status",
+        "schedule status",
+        "docker",
+        "undo --list",
+        "config show",
+        "apps list",
+        "startup list",
+        "system-data",
+    ] {
+        let out = tidymac()
+            .env("HOME", home.path())
+            .args(["--format", "json"])
+            .args(command.split(' '))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
+        assert!(
+            parsed.is_ok(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
+#[test]
+fn test_docker_volumes_needs_prune() {
+    tidymac().args(["docker", "--volumes"]).assert().failure();
+}
+
+#[test]
+fn test_config_set_rejects_nonsense() {
+    let home = tempfile::tempdir().unwrap();
+    for pair in [
+        ["stale_days", "0"],
+        ["staging_retention_days", "abc"],
+        ["nope", "1"],
+    ] {
+        tidymac()
+            .env("HOME", home.path())
+            .args(["config", "set"])
+            .args(pair)
+            .assert()
+            .failure();
+    }
+}
