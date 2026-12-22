@@ -2,196 +2,102 @@ import SwiftUI
 
 struct StartupView: View {
     @ObservedObject var viewModel: AppViewModel
+    @State private var search = ""
+
+    private static let groups: [(kind: String, title: String, hint: String)] = [
+        ("User Agent", "Yours", "Start when you log in"),
+        ("System Agent", "For every user", "Need an administrator to change"),
+        ("System Daemon", "Background services", "Start with the Mac; need an administrator to change"),
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Startup Items")
-                        .font(.largeTitle)
-                        .fontWeight(.bold)
-                    Text("Launch agents and daemons running on your Mac")
-                        .foregroundStyle(.secondary)
+            PageHeader(title: "Startup items", subtitle: "Programs that start by themselves") {
+                Button("Open Login Items…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
-                Spacer()
-                Button {
+                .help("Apps that open at login are managed by macOS")
+                RefreshButton(isLoading: viewModel.startup.isLoading, label: "Reload startup items") {
                     viewModel.loadStartupItems()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .disabled(viewModel.isLoadingStartup)
-                .accessibilityLabel("Refresh Startup Items")
             }
-            .padding()
-
             Divider()
-
-            if viewModel.isLoadingStartup {
-                Spacer()
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .scaleEffect(1.2)
-                    Text("Discovering startup items...")
-                        .foregroundStyle(.secondary)
+            if let error = viewModel.startupError {
+                NoticeBar(.warning, error)
+            }
+            LoadableContent(state: viewModel.startup, loading: "Reading startup items…", retry: viewModel.loadStartupItems) { items in
+                let shown = search.isEmpty ? items : items.filter {
+                    $0.label.localizedCaseInsensitiveContains(search) || $0.displayName.localizedCaseInsensitiveContains(search)
                 }
-                Spacer()
-            } else if viewModel.startupItems.isEmpty {
-                Spacer()
-                ContentUnavailableView(
-                    "No Startup Items",
-                    systemImage: "bolt.circle",
-                    description: Text("Click Refresh to discover launch agents and daemons")
-                )
-                Spacer()
-            } else {
-                // Summary bar
-                HStack(spacing: 24) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "bolt.circle.fill")
-                            .foregroundStyle(TidyTheme.amber)
-                        VStack(alignment: .leading) {
-                            Text("\(viewModel.startupItems.count)")
-                                .font(.title3)
-                                .fontWeight(.bold)
-                            Text("Total Items")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Divider().frame(height: 36)
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(TidyTheme.emerald)
-                        VStack(alignment: .leading) {
-                            let enabled = viewModel.startupItems.filter { $0.enabled }.count
-                            Text("\(enabled)")
-                                .font(.title3)
-                                .fontWeight(.bold)
-                            Text("Enabled")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Divider().frame(height: 36)
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading) {
-                            let disabled = viewModel.startupItems.filter { !$0.enabled }.count
-                            Text("\(disabled)")
-                                .font(.title3)
-                                .fontWeight(.bold)
-                            Text("Disabled")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Spacer()
-                }
-                .padding()
-                .background(.ultraThinMaterial)
-
-                Divider()
-
-                // Items list
-                List {
-                    let userAgents = viewModel.startupItems.filter { $0.kind == "User Agent" }
-                    let systemAgents = viewModel.startupItems.filter { $0.kind == "System Agent" }
-                    let systemDaemons = viewModel.startupItems.filter { $0.kind == "System Daemon" }
-
-                    if !userAgents.isEmpty {
-                        Section("User Agents (\(userAgents.count))") {
-                            ForEach(userAgents) { item in
-                                StartupItemRow(item: item) { newValue in
-                                    viewModel.toggleStartupItem(label: item.label, enable: newValue)
+                if items.isEmpty {
+                    EmptyState(title: "Nothing starts by itself", icon: "bolt.circle",
+                               message: "No launch agents or background services are installed.")
+                } else if shown.isEmpty {
+                    EmptyState(title: "No match", icon: "magnifyingglass", message: "No startup item contains “\(search)”.")
+                } else {
+                    List {
+                        ForEach(Self.groups, id: \.kind) { group in
+                            let members = shown.filter { $0.kind == group.kind }
+                            if !members.isEmpty {
+                                Section {
+                                    ForEach(members) { StartupItemRow(item: $0, viewModel: viewModel) }
+                                } header: {
+                                    HStack {
+                                        Text(group.title).fontWeight(.semibold)
+                                        Text(group.hint).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
                     }
-
-                    if !systemAgents.isEmpty {
-                        Section("System Agents (\(systemAgents.count))") {
-                            ForEach(systemAgents) { item in
-                                StartupItemRow(item: item) { newValue in
-                                    viewModel.toggleStartupItem(label: item.label, enable: newValue)
-                                }
-                            }
-                        }
-                    }
-
-                    if !systemDaemons.isEmpty {
-                        Section("System Daemons (\(systemDaemons.count))") {
-                            ForEach(systemDaemons) { item in
-                                StartupItemRow(item: item) { newValue in
-                                    viewModel.toggleStartupItem(label: item.label, enable: newValue)
-                                }
-                            }
-                        }
-                    }
+                    .listStyle(.inset)
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
             }
         }
-        .onAppear {
-            if viewModel.startupItems.isEmpty {
-                viewModel.loadStartupItems()
-            }
-        }
+        .searchable(text: $search, prompt: "Search startup items")
+        .onAppear { if viewModel.startup.isIdle { viewModel.loadStartupItems() } }
     }
 }
 
-struct StartupItemRow: View {
+private struct StartupItemRow: View {
     let item: StartupItemInfo
-    let onToggle: (Bool) -> Void
+    @ObservedObject var viewModel: AppViewModel
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle()
-                .fill(item.enabled ? TidyTheme.emerald : Color.gray.opacity(0.4))
-                .frame(width: 10, height: 10)
-
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.label)
-                    .fontWeight(.medium)
-                Text(item.program ?? "Unknown path")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text(item.displayName).fontWeight(.medium)
+                    if item.programMissing {
+                        Tag("Program is gone", color: TidyTheme.amber)
+                            .help("The app was probably deleted. This item does nothing and can be turned off.")
+                    }
+                }
+                Text(item.label).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-
+            .help(item.program ?? item.label)
             Spacer()
-
-            Text(item.kind)
-                .font(.caption2)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(kindColor.opacity(0.12), in: Capsule())
-                .foregroundStyle(kindColor)
-
-            Toggle("", isOn: Binding(
-                get: { item.enabled },
-                set: { newValue in onToggle(newValue) }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .accessibilityLabel("Enable \(item.label)")
+            ShowInFinderButton(path: item.filePath)
+            if viewModel.togglingStartup.contains(item.id) {
+                ProgressView().controlSize(.small)
+            }
+            if item.canToggle {
+                Toggle(item.displayName, isOn: Binding(
+                    get: { item.enabled },
+                    set: { viewModel.toggleStartupItem(item, enable: $0) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .disabled(viewModel.togglingStartup.contains(item.id))
+            } else {
+                Text(item.enabled ? "On" : "Off")
+                    .foregroundStyle(.secondary)
+                    .help("Only an administrator can change this item")
+            }
         }
-        .padding(.vertical, 4)
-    }
-
-    private var kindColor: Color {
-        switch item.kind {
-        case "User Agent": return TidyTheme.sapphire
-        case "System Agent": return TidyTheme.amber
-        case "System Daemon": return TidyTheme.coral
-        default: return .secondary
-        }
+        .padding(.vertical, 3)
     }
 }

@@ -11,7 +11,12 @@ void tidymac_free_string(char *ptr);
 void tidymac_init_observability(bool verbose);
 bool tidymac_has_full_disk_access(void);
 char *tidymac_version(void);                 // plain string, not JSON
-void tidymac_cancel_scan(void);
+void tidymac_cancel(const char *operation);  // "scan", "disk_map" or "duplicates"
+char *tidymac_scan_progress(void);           // cheap; safe to poll
+
+// Configuration (~/.tidymac/config.toml)
+char *tidymac_config_get(void);
+char *tidymac_config_set(const char *changes_json);
 
 // Scan & clean (clean acts on the last scan only; empty selection removes nothing)
 char *tidymac_scan(const char *profile);
@@ -19,7 +24,8 @@ char *tidymac_clean(const char *profile, const char *mode, const char *selection
 char *tidymac_delete_paths(const char *request_json);
 
 // Disk
-char *tidymac_disk_usage(void);
+char *tidymac_volume_usage(void);            // totals only, instant
+char *tidymac_disk_usage(void);              // walks folders, slow
 char *tidymac_disk_tree(const char *path, uint32_t max_depth, uint32_t max_children);
 char *tidymac_system_data(void);
 
@@ -40,9 +46,11 @@ char *tidymac_privacy_clean(const char *request_json);
 
 // Docker
 char *tidymac_docker_usage(void);
+char *tidymac_docker_prune(bool include_volumes);
 
 // Undo
 char *tidymac_undo_list(void);
+char *tidymac_staging_status(void);
 char *tidymac_undo_session(const char *session_id);
 char *tidymac_purge(const char *which);      // "expired" or "all"
 

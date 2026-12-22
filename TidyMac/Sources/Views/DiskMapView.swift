@@ -8,113 +8,104 @@ struct DiskMapView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Disk Map").font(.largeTitle).fontWeight(.bold)
-                    Text("Click a folder to look inside. Sizes count APFS clones and hard links once.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    viewModel.drillUp()
-                } label: {
-                    Label("Up", systemImage: "chevron.up")
-                }
-                .disabled(viewModel.diskMapPath.isEmpty || viewModel.isLoadingDiskTree)
-
-                Button {
-                    viewModel.diskMapPath = []
-                    viewModel.loadDiskTree(path: nil)
-                } label: {
-                    Label("Home", systemImage: "house")
-                }
-                .disabled(viewModel.isLoadingDiskTree)
-
-                Button {
-                    let panel = NSOpenPanel()
-                    panel.canChooseDirectories = true
-                    panel.canChooseFiles = false
-                    if panel.runModal() == .OK, let url = panel.url {
-                        viewModel.diskMapPath = []
-                        viewModel.loadDiskTree(path: url.path)
-                    }
-                } label: {
-                    Label("Choose Folder…", systemImage: "folder")
-                }
-                .disabled(viewModel.isLoadingDiskTree)
-
-                Button {
+            PageHeader(title: "Disk map", subtitle: "Bigger tiles take more space. Click a folder to look inside.") {
+                Button("What is System Data?") {
                     showSystemData = true
                     viewModel.loadSystemData()
-                } label: {
-                    Label("What's in System Data?", systemImage: "questionmark.circle")
                 }
+                Button("Choose folder…") {
+                    if let url = viewModel.chooseFolder(prompt: "Map") { viewModel.openDiskMap(path: url.path) }
+                }
+                .disabled(viewModel.diskTree.isLoading)
+                RefreshButton(isLoading: viewModel.diskTree.isLoading, label: "Measure again") { viewModel.refreshCurrentPage() }
             }
-            .padding()
-
             Divider()
-
-            if viewModel.isLoadingDiskTree {
-                Spacer()
-                ProgressView("Measuring folders…")
-                Button("Cancel") { viewModel.cancelScan() }.padding(.top, 8)
-                Spacer()
-            } else if let tree = viewModel.diskTree {
-                HStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text((tree.path as NSString).abbreviatingWithTildeInPath)
-                            .font(.headline).lineLimit(1).truncationMode(.middle)
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(tree.size), countStyle: .file))
-                            .foregroundStyle(.secondary)
-                        TreemapView(nodes: tree.children, hovered: $hovered) { node in
-                            viewModel.drillDown(into: node)
-                        }
-                    }
-                    .padding()
-
-                    Divider()
-
-                    List(tree.children) { node in
-                        HStack {
-                            Image(systemName: node.isOther ? "ellipsis.circle" : (node.isDir ? "folder.fill" : "doc"))
-                                .foregroundStyle(node.isDir ? TidyTheme.sapphire : .secondary)
-                            VStack(alignment: .leading) {
-                                Text(node.name).lineLimit(1)
-                                if node.reclaimable + 1_048_576 < node.size {
-                                    Text("~\(ByteCountFormatter.string(fromByteCount: Int64(node.reclaimable), countStyle: .file)) unique (rest shared)")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(node.size), countStyle: .file))
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture { viewModel.drillDown(into: node) }
-                        .contextMenu {
-                            Button("Show in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: node.path)])
-                            }
-                        }
-                        .background(hovered == node.id ? TidyTheme.sapphire.opacity(0.08) : .clear)
-                    }
-                    .frame(width: 300)
+            if viewModel.diskTree.isIdle {
+                EmptyState(title: "See where your space went", icon: "square.grid.3x3.square",
+                           message: "Measuring a home folder can take a minute.") {
+                    Button("Map home folder") { viewModel.openDiskMap() }
+                        .buttonStyle(.borderedProminent)
                 }
             } else {
-                Spacer()
-                ContentUnavailableView(
-                    "Map your disk",
-                    systemImage: "square.grid.3x3.square",
-                    description: Text("See which folders take up space.")
-                )
-                Button("Map Home Folder") { viewModel.loadDiskTree(path: nil) }
-                    .buttonStyle(.borderedProminent)
-                Spacer()
+                LoadableContent(
+                    state: viewModel.diskTree,
+                    loading: "Measuring folders…",
+                    onCancel: { viewModel.cancel(.diskMap) },
+                    retry: viewModel.reloadDiskMap
+                ) { tree in
+                    map(tree)
+                }
             }
         }
         .sheet(isPresented: $showSystemData) {
             SystemDataSheet(viewModel: viewModel)
         }
+    }
+
+    private func map(_ tree: DiskNode) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                ForEach(Array(viewModel.diskMapTrail.enumerated()), id: \.offset) { index, path in
+                    Button(folderName(path)) { viewModel.drillUp(to: index) }
+                        .buttonStyle(.link)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                Text(folderName(tree.path)).fontWeight(.semibold)
+                Text(formatBytes(tree.size)).foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                if viewModel.diskTree.isLoading {
+                    Text("Measuring…").foregroundStyle(.secondary)
+                    Button("Cancel") { viewModel.cancel(.diskMap) }.controlSize(.small)
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .help(tree.path)
+
+            if tree.children.isEmpty {
+                EmptyState(title: "Nothing in here", icon: "folder", message: "This folder is empty, or macOS doesn't let TidyMac look inside.")
+            } else {
+                HSplitView {
+                    TreemapView(nodes: tree.children, hovered: $hovered) { viewModel.drillDown(into: $0) }
+                        .padding(12)
+                        .frame(minWidth: 340, maxWidth: .infinity)
+                    List(tree.children) { row($0, total: tree.size) }
+                        .listStyle(.inset)
+                        .frame(minWidth: 260, idealWidth: 300, maxWidth: 420)
+                }
+                .disabled(viewModel.diskTree.isLoading)
+            }
+        }
+    }
+
+    private func row(_ node: DiskNode, total: UInt64) -> some View {
+        Button { viewModel.drillDown(into: node) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: node.isOther ? "ellipsis.circle" : (node.isDir ? "folder" : "doc"))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(node.name).lineLimit(1)
+                    if node.reclaimable + 1_048_576 < node.size {
+                        Text("\(formatBytes(node.reclaimable)) of it is not shared with copies")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Text(formatBytes(node.size)).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in hovered = inside ? node.id : (hovered == node.id ? nil : hovered) }
+        .contextMenu { if !node.isOther { Button("Show in Finder") { viewModel.showInFinder(node.path) } } }
+        .listRowBackground(hovered == node.id ? TidyTheme.sapphire.opacity(0.12) : Color.clear)
+        .accessibilityHint(node.isDir && !node.isOther ? "Opens the folder" : "")
+    }
+
+    private func folderName(_ path: String) -> String {
+        path == NSHomeDirectory() ? "Home" : (path == "/" ? "Macintosh HD" : (path as NSString).lastPathComponent)
     }
 }
 
@@ -191,35 +182,36 @@ struct TreemapView: View {
     @Binding var hovered: String?
     let onOpen: (DiskNode) -> Void
 
-    private let palette: [Color] = [TidyTheme.sapphire, TidyTheme.teal, TidyTheme.emerald, TidyTheme.lavender, TidyTheme.amber, TidyTheme.coral]
 
     var body: some View {
         GeometryReader { geo in
             let tiles = Treemap.layout(nodes, in: CGRect(origin: .zero, size: geo.size))
             ZStack(alignment: .topLeading) {
                 ForEach(Array(tiles.enumerated()), id: \.element.id) { idx, tile in
-                    let color = tile.node.isOther ? Color.gray : palette[idx % palette.count]
+                    let color = tile.node.isOther ? Color.gray : TidyTheme.series[idx % TidyTheme.series.count]
                     RoundedRectangle(cornerRadius: 4)
-                        .fill(color.opacity(hovered == tile.id ? 0.85 : 0.6))
+                        .fill(color.opacity(hovered == tile.id ? 0.6 : 0.38))
                         .overlay(alignment: .topLeading) {
                             if tile.rect.width > 70 && tile.rect.height > 34 {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(tile.node.name).font(.caption).fontWeight(.semibold).lineLimit(1)
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(tile.node.size), countStyle: .file))
+                                    Text(formatBytes(tile.node.size))
                                         .font(.caption2)
                                 }
-                                .foregroundStyle(.white)
-                                .padding(5)
+                                .foregroundStyle(.primary)
+                                .padding(6)
                             }
                         }
                         .frame(width: max(0, tile.rect.width - 2), height: max(0, tile.rect.height - 2))
                         .offset(x: tile.rect.minX + 1, y: tile.rect.minY + 1)
                         .onHover { inside in hovered = inside ? tile.id : (hovered == tile.id ? nil : hovered) }
                         .onTapGesture { onOpen(tile.node) }
-                        .help("\(tile.node.name) — \(ByteCountFormatter.string(fromByteCount: Int64(tile.node.size), countStyle: .file))")
+                        .help("\(tile.node.name): \(formatBytes(tile.node.size))")
                         .contextMenu {
-                            Button("Show in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tile.node.path)])
+                            if !tile.node.isOther {
+                                Button("Show in Finder") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tile.node.path)])
+                                }
                             }
                         }
                 }
@@ -233,46 +225,42 @@ struct TreemapView: View {
 
 struct SystemDataSheet: View {
     @ObservedObject var viewModel: AppViewModel
-    @Environment(\.dismiss) var dismiss
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("What's in System Data").font(.title2).fontWeight(.bold)
-            Text("macOS groups these under System Data in Storage settings. Free space available right now: \(viewModel.freeSpaceFormatted).")
-                .font(.callout).foregroundStyle(.secondary)
+            Text("What is System Data?").font(.title2).fontWeight(.semibold)
+            Text("Storage settings lump the items below together. macOS frees some of them by itself when space runs low; counting those, \(viewModel.freeSpaceIncludingPurgeable) is free.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            if viewModel.isLoadingSystemData {
-                Spacer()
-                ProgressView("Measuring…").frame(maxWidth: .infinity)
-                Spacer()
-            } else if let info = viewModel.systemData {
-                List(info.entries) { e in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(e.name).fontWeight(.semibold)
-                            if e.tidymacCanClean {
-                                Text("TidyMac can help").font(.caption2)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(TidyTheme.emerald.opacity(0.15), in: Capsule())
-                                    .foregroundStyle(TidyTheme.emerald)
+            LoadableContent(state: viewModel.systemData, loading: "Measuring…", retry: viewModel.loadSystemData) { info in
+                List {
+                    ForEach(info.entries) { entry in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(entry.name).fontWeight(.medium)
+                                if entry.tidymacCanClean { Tag("TidyMac can clean this", color: TidyTheme.emerald) }
+                                Spacer()
+                                Text(entry.size.map(formatBytes) ?? "Unknown").foregroundStyle(.secondary).monospacedDigit()
                             }
-                            Spacer()
-                            Text(e.size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "—")
-                                .foregroundStyle(.secondary)
+                            Text(entry.description).font(.caption).foregroundStyle(.secondary)
+                            Text(entry.advice).font(.caption)
                         }
-                        Text(e.description).font(.caption).foregroundStyle(.secondary)
-                        Text(e.advice).font(.caption)
+                        .padding(.vertical, 3)
                     }
-                    .padding(.vertical, 3)
+                    ForEach(info.notes, id: \.self) { note in
+                        Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                ForEach(info.notes, id: \.self) { n in
-                    Label(n, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
-                }
+                .listStyle(.inset)
             }
 
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24)

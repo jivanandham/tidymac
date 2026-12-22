@@ -1,268 +1,277 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @AppStorage("defaultProfile") private var selectedProfile = "developer"
-    @AppStorage("staleDays") private var staleDays: Double = 30
-    @AppStorage("retentionDays") private var retentionDays: Double = 7
-    @AppStorage("showLargeFiles") private var showLargeFiles = true
-    @AppStorage("largeFileThresholdMB") private var largeFileThresholdMB: Double = 100
-    @AppStorage("accentColor") private var accentColor = "emerald"
-
-    @ObservedObject var appViewModel: AppViewModel
+    @ObservedObject var viewModel: AppViewModel
 
     var body: some View {
         TabView {
-            GeneralSettingsTab(
-                selectedProfile: $selectedProfile,
-                staleDays: $staleDays,
-                retentionDays: $retentionDays,
-                accentColor: $accentColor
-            )
-            .environmentObject(appViewModel)
-            .tabItem {
-                Label("General", systemImage: "gearshape")
-            }
-
-            ScanSettingsTab(
-                showLargeFiles: $showLargeFiles,
-                largeFileThresholdMB: $largeFileThresholdMB
-            )
-            .tabItem {
-                Label("Scanning", systemImage: "magnifyingglass")
-            }
-
-            ScheduleSettingsTab(viewModel: appViewModel)
-            .tabItem {
-                Label("Schedule", systemImage: "clock")
-            }
-
-            AboutTab()
-            .tabItem {
-                Label("About", systemImage: "info.circle")
-            }
+            GeneralSettings(viewModel: viewModel)
+                .tabItem { Label("General", systemImage: "gearshape") }
+            CleaningSettings(viewModel: viewModel)
+                .tabItem { Label("Cleaning", systemImage: "sparkles") }
+            ExclusionSettings(viewModel: viewModel)
+                .tabItem { Label("Exclusions", systemImage: "hand.raised") }
+            ScheduleSettings(viewModel: viewModel)
+                .tabItem { Label("Schedule", systemImage: "clock") }
+            AboutSettings()
+                .tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 520, height: 420)
+        .frame(width: 540, height: 440)
+        .onAppear {
+            // The file may have been edited, or changed with `tidymac config set`.
+            viewModel.loadConfig()
+            viewModel.loadSchedule()
+        }
     }
 }
 
-struct GeneralSettingsTab: View {
-    @Binding var selectedProfile: String
-    @Binding var staleDays: Double
-    @Binding var retentionDays: Double
-    @Binding var accentColor: String
-    @EnvironmentObject var appViewModel: AppViewModel
-
-    var body: some View {
-        Form {
-            Section("Full Disk Access") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("TidyMac isn't sandboxed. To see caches and app data that macOS protects (Mail, Safari, app containers), add TidyMac under System Settings › Privacy & Security › Full Disk Access.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if appViewModel.hasFullDiskAccess {
-                        Label("Full Disk Access granted", systemImage: "checkmark.seal.fill")
-                            .foregroundColor(.green)
-                    } else {
-                        Label("Full Disk Access not granted", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                    }
-                    HStack {
-                        Button("Open Privacy Settings…") { appViewModel.openFullDiskAccessSettings() }
-                        Button("Check Again") { appViewModel.checkFullDiskAccess() }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-
-            Section("Appearance") {
-                Picker("Accent Color", selection: $accentColor) {
-                    Label("Emerald", systemImage: "circle.fill").tint(.green).tag("emerald")
-                    Label("Teal", systemImage: "circle.fill").tint(.teal).tag("teal")
-                    Label("Sapphire", systemImage: "circle.fill").tint(.blue).tag("sapphire")
-                    Label("Coral", systemImage: "circle.fill").tint(.orange).tag("coral")
-                    Label("Amber", systemImage: "circle.fill").tint(.yellow).tag("amber")
-                    Label("Lavender", systemImage: "circle.fill").tint(.purple).tag("lavender")
-                    Label("Rose", systemImage: "circle.fill").tint(.pink).tag("rose")
-                }
-            }
-            
-            Section("Default Profile") {
-                Picker("Profile", selection: $selectedProfile) {
-                    Text("Quick Sweep").tag("quick")
-                    Text("Developer").tag("developer")
-                    Text("Creative").tag("creative")
-                    Text("Deep Clean").tag("deep")
-                }
-                .pickerStyle(.radioGroup)
-            }
-
-            Section("Stale Detection") {
-                HStack {
-                    Text("Consider files stale after")
-                    Slider(value: $staleDays, in: 7...90, step: 1)
-                        .accessibilityLabel("Stale threshold")
-                        .accessibilityValue("\(Int(staleDays)) days")
-                    Text("\(Int(staleDays)) days")
-                        .frame(width: 60, alignment: .trailing)
-                        .monospacedDigit()
-                }
-            }
-
-            Section("Undo Window") {
-                HStack {
-                    Text("Keep soft-deleted files for")
-                    Slider(value: $retentionDays, in: 1...30, step: 1)
-                        .accessibilityLabel("Retention period")
-                        .accessibilityValue("\(Int(retentionDays)) days")
-                    Text("\(Int(retentionDays)) days")
-                        .frame(width: 60, alignment: .trailing)
-                        .monospacedDigit()
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .padding()
-    }
-}
-
-struct ScanSettingsTab: View {
-    @Binding var showLargeFiles: Bool
-    @Binding var largeFileThresholdMB: Double
-
-    var body: some View {
-        Form {
-            Section("Large Files") {
-                Toggle("Scan for large files", isOn: $showLargeFiles)
-                    .accessibilityLabel("Enable large file scanning")
-
-                if showLargeFiles {
-                    HStack {
-                        Text("Minimum size")
-                        Slider(value: $largeFileThresholdMB, in: 10...500, step: 10)
-                            .accessibilityLabel("Large file threshold")
-                            .accessibilityValue("\(Int(largeFileThresholdMB)) Megabytes")
-                        Text("\(Int(largeFileThresholdMB)) MB")
-                            .frame(width: 60, alignment: .trailing)
-                            .monospacedDigit()
-                    }
-                }
-            }
-
-            Section("Exclusions") {
-                Text("Configure excluded paths in ~/.tidymac/config.toml")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Button("Open Config File") {
-                    let configPath = ("~/.tidymac/config.toml" as NSString).expandingTildeInPath
-                    NSWorkspace.shared.open(URL(fileURLWithPath: configPath))
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .padding()
-    }
-}
-
-struct AboutTab: View {
-    var body: some View {
-        VStack(spacing: 16) {
-            Spacer()
-
-            Image(systemName: "leaf.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(TidyTheme.primaryGradient)
-
-            Text("TidyMac")
-                .font(.title)
-                .fontWeight(.bold)
-
-            Text("v\(TidyMacBridge.shared.version())")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Text("A developer-aware, privacy-first\nMac cleanup utility built in Rust")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            Divider()
-                .frame(width: 200)
-
-            VStack(spacing: 4) {
-                Text("100% Offline • Zero Telemetry")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                Text("MIT License • Open Source")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            Button("View on GitHub") {
-                if let url = URL(string: "https://github.com/jeevakrishnasamy/tidymac") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            .buttonStyle(.link)
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-struct ScheduleSettingsTab: View {
+/// Settings live in the core's config file, so the CLI and scheduled reports follow
+/// them too. Shows why when that file can't be read or a value is refused.
+private struct ConfigError: View {
     @ObservedObject var viewModel: AppViewModel
-    @State private var profile = "developer"
-    @State private var interval = "weekly"
+
+    var body: some View {
+        if let error = viewModel.config.error {
+            Section {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .symbolRenderingMode(.multicolor)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+private struct GeneralSettings: View {
+    @ObservedObject var viewModel: AppViewModel
+    @AppStorage(AccentChoice.storageKey) private var accent = AccentChoice.emerald.rawValue
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
 
     var body: some View {
         Form {
-            Section("Scheduled dry-run report") {
-                Text("TidyMac can scan on a schedule and record what could be cleaned. Scheduled reports never delete anything.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Picker("Profile", selection: $profile) {
-                    Text("Quick Sweep").tag("quick")
-                    Text("Developer").tag("developer")
-                    Text("Creative").tag("creative")
-                    Text("Deep Clean").tag("deep")
+            Section("Appearance") {
+                Picker("Accent colour", selection: $accent) {
+                    ForEach(AccentChoice.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                Picker("Every", selection: $interval) {
+                Toggle("Show TidyMac in the menu bar", isOn: $showMenuBarExtra)
+            }
+            Section("Full Disk Access") {
+                LabeledContent("Status") {
+                    Label(viewModel.hasFullDiskAccess ? "Allowed" : "Not allowed",
+                          systemImage: viewModel.hasFullDiskAccess ? "checkmark.circle.fill" : "minus.circle")
+                }
+                Text("macOS hides data of Safari, Mail and sandboxed apps from TidyMac until you allow Full Disk Access in System Settings.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Open System Settings") { viewModel.openFullDiskAccessSettings() }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct CleaningSettings: View {
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        Form {
+            ConfigError(viewModel: viewModel)
+            if let config = viewModel.config.value {
+                Section("Scanning") {
+                    ProfilePicker(viewModel: viewModel, selection: Binding(
+                        get: { config.defaultProfile },
+                        set: { name in
+                            viewModel.updateConfig(["default_profile": name]) { viewModel.selectedProfile = $0.defaultProfile }
+                        }
+                    ))
+                    Toggle("Use my own limits instead of the profile's", isOn: Binding(
+                        get: { config.useCustomThresholds },
+                        set: { viewModel.updateConfig(["use_custom_thresholds": $0]) }
+                    ))
+                    if config.useCustomThresholds {
+                        NumberSetting(title: "Projects are old after", unit: "days", value: config.staleDays, range: 1...3650) {
+                            viewModel.updateConfig(["stale_days": $0])
+                        }
+                        NumberSetting(title: "Files are large from", unit: "MB", value: config.largeFileThresholdMB, range: 1...1_000_000) {
+                            viewModel.updateConfig(["large_file_threshold_mb": $0])
+                        }
+                    }
+                }
+                Section("Undo area") {
+                    NumberSetting(title: "Keep cleaned files for", unit: "days", value: config.retentionDays, range: 1...365) {
+                        viewModel.updateConfig(["staging_retention_days": $0])
+                    }
+                    Toggle("Delete them for good after that", isOn: Binding(
+                        get: { config.autoPurgeExpired },
+                        set: { viewModel.updateConfig(["auto_purge_expired": $0]) }
+                    ))
+                    Text("Happens when TidyMac opens. The number of days applies to future cleans.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if viewModel.config.error == nil {
+                ProgressView()
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// A whole number that is saved on Return or when the field loses focus.
+private struct NumberSetting: View {
+    let title: String
+    let unit: String
+    let value: Int
+    let range: ClosedRange<Int>
+    let onSave: (Int) -> Void
+
+    @State private var draft = 0
+    @FocusState private var focused: Bool
+
+    private var isValid: Bool { range.contains(draft) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent(title) {
+                HStack(spacing: 6) {
+                    TextField(title, value: $draft, format: .number)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 80)
+                        .focused($focused)
+                        .onSubmit(save)
+                    Text(unit).foregroundStyle(.secondary)
+                }
+            }
+            if !isValid {
+                Text("Enter a number from \(range.lowerBound) to \(range.upperBound.formatted())")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .onAppear { draft = value }
+        .onChange(of: value) { _, new in draft = new }
+        .onChange(of: focused) { _, isFocused in if !isFocused { save() } }
+    }
+
+    private func save() {
+        if isValid && draft != value { onSave(draft) }
+    }
+}
+
+private struct ExclusionSettings: View {
+    @ObservedObject var viewModel: AppViewModel
+    @State private var selection: Set<String> = []
+
+    private var paths: [String] { viewModel.config.value?.excludePaths ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Scans skip these folders and everything inside them.").foregroundStyle(.secondary)
+            if let error = viewModel.config.error {
+                NoticeBar(.warning, error)
+            }
+            List(paths, id: \.self, selection: $selection) { path in
+                Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+            }
+            .listStyle(.bordered)
+            .overlay {
+                if paths.isEmpty { Text("No folders excluded").foregroundStyle(.secondary) }
+            }
+            .onDeleteCommand(perform: remove)
+            HStack {
+                Button("Add folder…") {
+                    if let url = viewModel.chooseFolder(prompt: "Exclude"), !paths.contains(url.path) {
+                        save(paths + [url.path])
+                    }
+                }
+                Button("Remove selected", action: remove).disabled(selection.isEmpty)
+            }
+            .disabled(viewModel.config.value == nil)
+        }
+        .padding(20)
+    }
+
+    private func remove() {
+        save(paths.filter { !selection.contains($0) })
+        selection = []
+    }
+
+    private func save(_ paths: [String]) {
+        viewModel.updateConfig(["exclude_paths": paths])
+    }
+}
+
+private struct ScheduleSettings: View {
+    @ObservedObject var viewModel: AppViewModel
+    @State private var profile = "quick"
+    @State private var interval = "weekly"
+
+    private var installed: Bool { viewModel.schedule?.installed == true }
+
+    var body: some View {
+        Form {
+            Section("Regular report") {
+                Text("TidyMac can check regularly how much could be cleaned and show it in the menu bar. It never deletes anything by itself.")
+                    .foregroundStyle(.secondary)
+                ProfilePicker(viewModel: viewModel, selection: $profile)
+                Picker("Run every", selection: $interval) {
                     Text("Day").tag("daily")
                     Text("Week").tag("weekly")
                     Text("Month").tag("monthly")
                 }
-                .pickerStyle(.segmented)
                 HStack {
-                    Button(viewModel.schedule?.installed == true ? "Update Schedule" : "Turn On") {
+                    Button(installed ? "Update schedule" : "Turn on reports") {
                         viewModel.installSchedule(profile: profile, interval: interval)
                     }
-                    if viewModel.schedule?.installed == true {
-                        Button("Turn Off") { viewModel.removeSchedule() }
+                    if installed {
+                        Button("Turn off reports") { viewModel.removeSchedule() }
                     }
                 }
-                if let info = viewModel.schedule, info.installed {
-                    Label("Runs \(info.interval ?? "") with the \(info.profile ?? "") profile", systemImage: "clock")
-                        .font(.caption)
-                }
                 if let error = viewModel.scheduleError {
-                    Text(error).font(.caption).foregroundStyle(.orange)
-                }
-                if let report = viewModel.schedule?.latestReport {
-                    Text("Latest report: \(ByteCountFormatter.string(fromByteCount: Int64(report.totalReclaimable), countStyle: .file)) reclaimable")
-                        .font(.caption)
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                        .textSelection(.enabled)
                 }
             }
-            Section("Menu bar") {
-                Toggle("Show TidyMac in the menu bar", isOn: $showMenuBarExtra)
+            if let info = viewModel.schedule, info.installed || info.latestReport != nil {
+                Section("Status") {
+                    if info.installed {
+                        LabeledContent("Reports", value: "On, \(info.interval ?? "") with \(ProfileInfo.title(for: info.profile ?? ""))")
+                    }
+                    if let report = info.latestReport {
+                        LabeledContent("Latest", value: [
+                            "\(formatBytes(report.totalReclaimable)) could be cleaned",
+                            Dates.parse(report.timestamp).map(Dates.relative),
+                        ].compactMap { $0 }.joined(separator: ", "))
+                    }
+                }
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            viewModel.loadSchedule()
-            if let p = viewModel.schedule?.profile { profile = p }
-            if let i = viewModel.schedule?.interval { interval = i }
+        .onAppear(perform: adopt)
+        .onChange(of: viewModel.schedule?.profile) { _, _ in adopt() }
+    }
+
+    private func adopt() {
+        if let current = viewModel.schedule?.profile { profile = current }
+        if let current = viewModel.schedule?.interval { interval = current }
+    }
+}
+
+private struct AboutSettings: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "leaf.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(TidyTheme.emerald)
+                .accessibilityHidden(true)
+            Text("TidyMac").font(.title).fontWeight(.bold)
+            Text("Version \(TidyMacBridge.shared.version())").foregroundStyle(.secondary).textSelection(.enabled)
+            Text("Works entirely on your Mac: no network, no tracking.\nOpen source under the MIT licence.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            if let url = URL(string: "https://github.com/jivanandham/tidymac") {
+                Link("View source on GitHub", destination: url)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

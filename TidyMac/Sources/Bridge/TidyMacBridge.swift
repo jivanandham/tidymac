@@ -45,8 +45,26 @@ func tidymac_profiles_list() -> UnsafeMutablePointer<CChar>?
 @_silgen_name("tidymac_version")
 func tidymac_version() -> UnsafeMutablePointer<CChar>?
 
-@_silgen_name("tidymac_cancel_scan")
-func tidymac_cancel_scan()
+@_silgen_name("tidymac_cancel")
+func tidymac_cancel(_ operation: UnsafePointer<CChar>?)
+
+@_silgen_name("tidymac_scan_progress")
+func tidymac_scan_progress() -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("tidymac_config_get")
+func tidymac_config_get() -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("tidymac_config_set")
+func tidymac_config_set(_ changesJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("tidymac_volume_usage")
+func tidymac_volume_usage() -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("tidymac_staging_status")
+func tidymac_staging_status() -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("tidymac_docker_prune")
+func tidymac_docker_prune(_ includeVolumes: Bool) -> UnsafeMutablePointer<CChar>?
 
 @_silgen_name("tidymac_init_observability")
 func tidymac_init_observability(_ verbose: Bool)
@@ -95,263 +113,414 @@ func tidymac_schedule_remove() -> UnsafeMutablePointer<CChar>?
 
 // MARK: - Swift Bridge
 
-class TidyMacBridge {
+/// An error message from the Rust core, already worded for people.
+struct CoreError: LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+    /// The user stopped the operation; not worth reporting.
+    var isCancelled: Bool { message == "CANCELLED" }
+}
+
+/// Long operations that can be stopped while they run.
+enum CancellableOperation: String {
+    case scan
+    case diskMap = "disk_map"
+    case duplicates
+}
+
+/// Calls into the Rust core. Every call blocks, so use it off the main thread
+/// (`AppViewModel.background`); only `scanProgress`, `cancel` and `version` are instant.
+final class TidyMacBridge: @unchecked Sendable {
     static let shared = TidyMacBridge()
 
     private init() {}
 
-    // MARK: - Helper
+    typealias Object = [String: Any]
+    typealias Reply<T> = Result<T, CoreError>
 
-    private func callFFI(_ ptr: UnsafeMutablePointer<CChar>?) -> [String: Any]? {
+    // MARK: Decoding
+
+    private func json(_ ptr: UnsafeMutablePointer<CChar>?) -> Any? {
         guard let ptr = ptr else { return nil }
-        let str = String(cString: ptr)
-        tidymac_free_string(ptr)
-        guard let data = str.data(using: .utf8) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        defer { tidymac_free_string(ptr) }
+        return try? JSONSerialization.jsonObject(with: Data(String(cString: ptr).utf8))
     }
 
-    private func callFFIArray(_ ptr: UnsafeMutablePointer<CChar>?) -> [[String: Any]]? {
-        guard let ptr = ptr else { return nil }
-        let str = String(cString: ptr)
-        tidymac_free_string(ptr)
-        guard let data = str.data(using: .utf8) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+    private func object(_ ptr: UnsafeMutablePointer<CChar>?) -> Reply<Object> {
+        guard let dict = json(ptr) as? Object else {
+            return .failure(CoreError(message: "TidyMac's core gave no answer. Try again."))
+        }
+        if let error = dict["error"] as? String { return .failure(CoreError(message: error)) }
+        return .success(dict)
     }
 
-    private func callFFIString(_ ptr: UnsafeMutablePointer<CChar>?) -> String? {
-        guard let ptr = ptr else { return nil }
-        let str = String(cString: ptr)
-        tidymac_free_string(ptr)
-        return str
+    private func object<T>(_ ptr: UnsafeMutablePointer<CChar>?, as make: (Object) -> T?) -> Reply<T> {
+        object(ptr).flatMap { dict in
+            guard let value = make(dict) else {
+                return .failure(CoreError(message: "TidyMac's core gave an unexpected answer."))
+            }
+            return .success(value)
+        }
     }
 
-    // MARK: - Public API
-
-    /// Run a fresh scan. Returns the result or an error message ("CANCELLED" if cancelled).
-    func scan(profile: String) -> (ScanResult?, String?) {
-        let result = profile.withCString { tidymac_scan($0) }
-        guard let dict = callFFI(result) else { return (nil, "No response from the scanner") }
-        if let error = dict["error"] as? String { return (nil, error) }
-        return (ScanResult(from: dict), nil)
+    private func list<T>(_ ptr: UnsafeMutablePointer<CChar>?, as make: (Object) -> T?) -> Reply<[T]> {
+        let value = json(ptr)
+        if let array = value as? [Object] { return .success(array.compactMap(make)) }
+        let message = (value as? Object)?["error"] as? String
+        return .failure(CoreError(message: message ?? "TidyMac's core gave no answer. Try again."))
     }
 
-    func diskUsage() -> DiskUsageResult? {
-        let result = tidymac_disk_usage()
-        guard let dict = callFFI(result) else { return nil }
-        return DiskUsageResult(from: dict)
+    private func call(
+        _ request: Object,
+        _ function: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    ) -> UnsafeMutablePointer<CChar>? {
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text.withCString { function($0) }
     }
 
-    func appsList() -> [AppInfo] {
-        let result = tidymac_apps_list()
-        guard let arr = callFFIArray(result) else { return [] }
-        return arr.compactMap { AppInfo(from: $0) }
+    // MARK: Scan & clean
+
+    func scan(profile: String) -> Reply<ScanResult> {
+        object(profile.withCString { tidymac_scan($0) }, as: ScanResult.init)
     }
 
-    /// Clear regenerable data (caches, logs…) of an installed app. `identifier` is its bundle id or path.
-    func appCleanLeftovers(identifier: String) -> AppCleanResult? {
-        let result = identifier.withCString { tidymac_app_clean_leftovers($0) }
-        guard let dict = callFFI(result) else { return nil }
-        return AppCleanResult(from: dict)
+    func scanProgress() -> ScanProgressInfo? {
+        guard let dict = json(tidymac_scan_progress()) as? Object else { return nil }
+        return ScanProgressInfo(from: dict)
+    }
+
+    func cancel(_ operation: CancellableOperation) {
+        operation.rawValue.withCString { tidymac_cancel($0) }
     }
 
     /// Clean items of the scan identified by `scanId`. Only entries from that scan
     /// are touched; `excludePaths` are entries the user unticked.
-    func clean(profile: String, mode: String, scanId: String, itemIds: [Int], excludePaths: [String]) -> CleanResult? {
-        let selection: [String: Any] = ["scan_id": scanId, "items": itemIds, "exclude_paths": excludePaths]
-        guard let json = jsonString(selection) else { return nil }
-        let result = profile.withCString { p in
-            mode.withCString { m in
-                json.withCString { s in tidymac_clean(p, m, s) }
-            }
-        }
-        guard let dict = callFFI(result) else { return nil }
-        return CleanResult(from: dict)
+    func clean(profile: String, mode: String, scanId: String, itemIds: [Int], excludePaths: [String]) -> Reply<CleanResult> {
+        let selection: Object = ["scan_id": scanId, "items": itemIds, "exclude_paths": excludePaths]
+        return object(call(selection) { selectionPtr in
+            profile.withCString { p in mode.withCString { m in tidymac_clean(p, m, selectionPtr) } }
+        }, as: CleanResult.init)
     }
 
     /// Remove individually chosen files (duplicates, large files). Soft delete by default.
-    func deletePaths(_ paths: [String], mode: String = "soft", label: String) -> CleanResult? {
-        guard let dict = callJSON(["paths": paths, "mode": mode, "label": label], tidymac_delete_paths) else { return nil }
-        return CleanResult(from: dict)
+    func deletePaths(_ paths: [String], mode: String = "soft", label: String) -> Reply<CleanResult> {
+        object(call(["paths": paths, "mode": mode, "label": label], tidymac_delete_paths), as: CleanResult.init)
     }
 
     func hasFullDiskAccess() -> Bool {
         tidymac_has_full_disk_access()
     }
 
-    // MARK: - Disk map / System Data
+    // MARK: Storage
 
-    func diskTree(path: String?, depth: Int = 3, maxChildren: Int = 30) -> DiskNode? {
-        let result: UnsafeMutablePointer<CChar>?
-        if let path = path {
-            result = path.withCString { tidymac_disk_tree($0, UInt32(depth), UInt32(maxChildren)) }
-        } else {
-            result = tidymac_disk_tree(nil, UInt32(depth), UInt32(maxChildren))
-        }
-        guard let dict = callFFI(result), dict["error"] == nil else { return nil }
-        return DiskNode(from: dict)
+    /// Totals of the startup disk (instant).
+    func volumeUsage() -> Reply<VolumeUsage> {
+        object(tidymac_volume_usage(), as: VolumeUsage.init)
     }
 
-    func systemData() -> SystemDataInfo? {
-        guard let dict = callFFI(tidymac_system_data()) else { return nil }
-        return SystemDataInfo(from: dict)
+    /// Sizes of the main folders (walks them, slow).
+    func storageCategories() -> Reply<[DiskCategory]> {
+        object(tidymac_disk_usage()) { ($0["categories"] as? [Object] ?? []).compactMap(DiskCategory.init) }
     }
 
-    // MARK: - Apps
+    func diskTree(path: String?, depth: UInt32 = 3, maxChildren: UInt32 = 30) -> Reply<DiskNode> {
+        guard let path = path else { return object(tidymac_disk_tree(nil, depth, maxChildren), as: DiskNode.init) }
+        return object(path.withCString { tidymac_disk_tree($0, depth, maxChildren) }, as: DiskNode.init)
+    }
 
-    func uninstallApp(identifier: String, mode: String, includeNameMatches: Bool, onlyPaths: [String]) -> AppCleanResult? {
-        let req: [String: Any] = [
+    func systemData() -> Reply<SystemDataInfo> {
+        object(tidymac_system_data(), as: SystemDataInfo.init)
+    }
+
+    // MARK: Apps
+
+    func appsList() -> Reply<[AppInfo]> {
+        list(tidymac_apps_list(), as: AppInfo.init)
+    }
+
+    /// Clear regenerable data (caches, logs…) of an installed app. `identifier` is its bundle id or path.
+    func appCleanLeftovers(identifier: String) -> Reply<AppCleanResult> {
+        object(identifier.withCString { tidymac_app_clean_leftovers($0) }, as: AppCleanResult.init)
+    }
+
+    func uninstallApp(identifier: String, includeNameMatches: Bool, onlyPaths: [String]) -> Reply<AppCleanResult> {
+        let request: Object = [
             "app": identifier,
-            "mode": mode,
+            "mode": "soft",
             "include_name_matches": includeNameMatches,
             "include_brew_zap": true,
             "only_paths": onlyPaths,
         ]
-        guard let dict = callJSON(req, tidymac_app_uninstall) else { return nil }
-        return AppCleanResult(from: dict)
+        return object(call(request, tidymac_app_uninstall), as: AppCleanResult.init)
     }
 
-    func appInstallInfo(path: String) -> InstallInfoResult? {
-        let result = path.withCString { tidymac_app_install_info($0) }
-        guard let dict = callFFI(result) else { return nil }
-        return InstallInfoResult(from: dict)
+    func appInstallInfo(path: String) -> Reply<InstallInfoResult> {
+        object(path.withCString { tidymac_app_install_info($0) }, as: InstallInfoResult.init)
     }
 
-    func orphans() -> [OrphanGroupInfo] {
-        guard let arr = callFFIArray(tidymac_orphans_scan()) else { return [] }
-        return arr.compactMap { OrphanGroupInfo(from: $0) }
+    func orphans() -> Reply<[OrphanGroupInfo]> {
+        list(tidymac_orphans_scan(), as: OrphanGroupInfo.init)
     }
 
-    func cleanOrphans(paths: [String], mode: String = "soft") -> CleanResult? {
-        guard let dict = callJSON(["paths": paths, "mode": mode], tidymac_orphans_clean) else { return nil }
-        return CleanResult(from: dict)
+    func cleanOrphans(paths: [String]) -> Reply<CleanResult> {
+        object(call(["paths": paths, "mode": "soft"], tidymac_orphans_clean), as: CleanResult.init)
     }
 
-    // MARK: - Duplicates
+    // MARK: Duplicates & privacy
 
-    func duplicates(path: String, perceptual: Bool, threshold: Double = 0.9, minSize: Int = 1024) -> DupResult? {
-        let req: [String: Any] = ["path": path, "perceptual": perceptual, "threshold": threshold, "min_size": minSize]
-        guard let dict = callJSON(req, tidymac_duplicates) else { return nil }
-        return DupResult(from: dict)
+    func duplicates(path: String, perceptual: Bool, threshold: Double = 0.9, minSize: Int = 1024) -> Reply<DupResult> {
+        let request: Object = ["path": path, "perceptual": perceptual, "threshold": threshold, "min_size": minSize]
+        return object(call(request, tidymac_duplicates), as: DupResult.init)
     }
 
-    // MARK: - Privacy / purge / schedule
-
-    func privacyClean(caches: Bool, browserCookies: Bool, appCookies: Bool, mode: String = "soft") -> CleanResult? {
-        let req: [String: Any] = ["caches": caches, "browser_cookies": browserCookies, "app_cookies": appCookies, "mode": mode]
-        guard let dict = callJSON(req, tidymac_privacy_clean) else { return nil }
-        return CleanResult(from: dict)
+    func privacyScan() -> Reply<PrivacyResult> {
+        object(tidymac_privacy_scan(), as: PrivacyResult.init)
     }
 
-    func purge(all: Bool) -> [String: Any]? {
-        let which = all ? "all" : "expired"
-        return callFFI(which.withCString { tidymac_purge($0) })
+    func privacyClean(caches: Bool, browserCookies: Bool, appCookies: Bool) -> Reply<CleanResult> {
+        let request: Object = [
+            "caches": caches, "browser_cookies": browserCookies, "app_cookies": appCookies, "mode": "soft",
+        ]
+        return object(call(request, tidymac_privacy_clean), as: CleanResult.init)
     }
 
-    func scheduleStatus() -> ScheduleInfo? {
-        guard let dict = callFFI(tidymac_schedule_status()) else { return nil }
-        return ScheduleInfo(from: dict)
+    // MARK: Docker
+
+    func dockerUsage() -> Reply<DockerResult> {
+        object(tidymac_docker_usage(), as: DockerResult.init)
+    }
+
+    /// Not undoable. Volumes hold data (databases, uploads), so they're opt-in.
+    func dockerPrune(includeVolumes: Bool) -> Reply<DockerPruneInfo> {
+        object(tidymac_docker_prune(includeVolumes), as: DockerPruneInfo.init)
+    }
+
+    // MARK: Undo area
+
+    func undoList() -> Reply<[UndoSession]> {
+        list(tidymac_undo_list(), as: UndoSession.init)
+    }
+
+    func undoSession(id: String) -> Reply<UndoResult> {
+        object(id.withCString { tidymac_undo_session($0) }, as: UndoResult.init)
+    }
+
+    func stagingStatus() -> Reply<StagingStatus> {
+        object(tidymac_staging_status(), as: StagingStatus.init)
+    }
+
+    /// Permanently delete what's in the undo area: everything, or only expired sessions.
+    func purge(all: Bool) -> Reply<PurgeResult> {
+        object((all ? "all" : "expired").withCString { tidymac_purge($0) }, as: PurgeResult.init)
+    }
+
+    // MARK: Startup items
+
+    func startupList() -> Reply<[StartupItemInfo]> {
+        list(tidymac_startup_list(), as: StartupItemInfo.init)
+    }
+
+    func toggleStartupItem(label: String, enable: Bool) -> Reply<Void> {
+        object(label.withCString { tidymac_startup_toggle($0, enable) }).map { _ in }
+    }
+
+    // MARK: Settings, profiles, schedule
+
+    func config() -> Reply<CoreConfig> {
+        object(tidymac_config_get(), as: CoreConfig.init)
+    }
+
+    /// Validated and saved all or nothing; returns the resulting configuration.
+    func setConfig(_ changes: Object) -> Reply<CoreConfig> {
+        object(call(changes, tidymac_config_set), as: CoreConfig.init)
+    }
+
+    func profilesList() -> Reply<[ProfileInfo]> {
+        list(tidymac_profiles_list(), as: ProfileInfo.init)
+    }
+
+    func scheduleStatus() -> Reply<ScheduleInfo> {
+        object(tidymac_schedule_status(), as: ScheduleInfo.init)
     }
 
     /// Install a scheduled report using the CLI bundled in the app (Contents/Resources/bin/tidymac).
-    func installSchedule(profile: String, interval: String) -> String? {
-        var req: [String: Any] = ["profile": profile, "interval": interval]
+    func installSchedule(profile: String, interval: String) -> Reply<Void> {
+        var request: Object = ["profile": profile, "interval": interval]
         if let cli = Bundle.main.url(forResource: "tidymac", withExtension: nil, subdirectory: "bin") {
-            req["binary"] = cli.path
+            request["binary"] = cli.path
         }
-        guard let dict = callJSON(req, tidymac_schedule_install) else { return "Failed to install schedule" }
-        return dict["error"] as? String
+        return object(call(request, tidymac_schedule_install)).map { _ in }
     }
 
-    func removeSchedule() {
-        _ = callFFI(tidymac_schedule_remove())
+    func removeSchedule() -> Reply<Void> {
+        object(tidymac_schedule_remove()).map { _ in }
     }
 
-    // MARK: - JSON helpers
-
-    private func jsonString(_ obj: Any) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    private func callJSON(_ obj: [String: Any], _ fn: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?) -> [String: Any]? {
-        guard let json = jsonString(obj) else { return nil }
-        let result = json.withCString { fn($0) }
-        return callFFI(result)
-    }
-
-    func privacyScan() -> PrivacyResult? {
-        let result = tidymac_privacy_scan()
-        guard let dict = callFFI(result) else { return nil }
-        return PrivacyResult(from: dict)
-    }
-
-    func dockerUsage() -> DockerResult? {
-        let result = tidymac_docker_usage()
-        guard let dict = callFFI(result) else { return nil }
-        return DockerResult(from: dict)
-    }
-
-    func undoList() -> [UndoSession] {
-        let result = tidymac_undo_list()
-        guard let arr = callFFIArray(result) else { return [] }
-        return arr.compactMap { UndoSession(from: $0) }
-    }
-
-    func undoSession(id: String) -> UndoResult? {
-        let result = id.withCString { tidymac_undo_session($0) }
-        guard let dict = callFFI(result) else { return nil }
-        return UndoResult(from: dict)
-    }
-
-    func profilesList() -> [ProfileInfo] {
-        let result = tidymac_profiles_list()
-        guard let arr = callFFIArray(result) else { return [] }
-        return arr.compactMap { ProfileInfo(from: $0) }
-    }
+    // MARK: Misc
 
     func version() -> String {
-        callFFIString(tidymac_version()) ?? "unknown"
-    }
-
-    func cancelScan() {
-        tidymac_cancel_scan()
+        guard let ptr = tidymac_version() else { return "unknown" }
+        defer { tidymac_free_string(ptr) }
+        return String(cString: ptr)
     }
 
     func initObservability(verbose: Bool) {
         tidymac_init_observability(verbose)
     }
+}
 
-    // MARK: - Startup
-    func startupList() -> [StartupItemInfo] {
-        guard let resultCStr = tidymac_startup_list() else { return [] }
-        defer { tidymac_free_string(resultCStr) }
-        
-        let jsonStr = String(cString: resultCStr)
-        guard let data = jsonStr.data(using: .utf8) else { return [] }
-        
-        do {
-            return try JSONDecoder().decode([StartupItemInfo].self, from: data)
-        } catch {
-            print("Failed to decode startup list: \(error) - JSON: \(jsonStr)")
-            return []
-        }
+// MARK: - Formatting
+
+/// Sizes the way Finder shows them.
+func formatBytes(_ bytes: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+}
+
+/// "1 file", "3 files"
+func counted(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
+    "\(count.formatted()) \(count == 1 ? singular : plural ?? singular + "s")"
+}
+
+enum Dates {
+    private static let iso = ISO8601DateFormatter()
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f
+    }()
+
+    /// The core writes up to nine fractional digits, which the formatter can't read.
+    static func parse(_ text: String?) -> Date? {
+        guard let text = text else { return nil }
+        return iso.date(from: text.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression))
     }
 
-    func toggleStartupItem(label: String, enable: Bool) -> Bool {
-        let result = label.withCString { tidymac_startup_toggle($0, enable) }
-        guard let dict = callFFI(result) else { return false }
-        return dict["success"] as? Bool ?? false
+    static func relative(_ date: Date) -> String {
+        relativeFormatter.localizedString(for: date, relativeTo: Date())
     }
 }
 
-// MARK: - Startup Data Model
-struct StartupItemInfo: Codable, Identifiable {
-    var id: String { return label }
-    var label: String
-    var kind: String
-    var program: String?
-    var enabled: Bool
-    var file_path: String
+// MARK: - Core state
+
+struct ScanProgressInfo: Equatable {
+    let active: Bool
+    let completed: Int
+    let total: Int
+    let bytesFound: UInt64
+    let phase: String
+
+    var fraction: Double { total > 0 ? min(1, Double(completed) / Double(total)) : 0 }
+
+    init?(from dict: [String: Any]) {
+        guard let active = dict["active"] as? Bool else { return nil }
+        self.active = active
+        self.completed = dict["completed"] as? Int ?? 0
+        self.total = dict["total"] as? Int ?? 0
+        self.bytesFound = dict["bytes_found"] as? UInt64 ?? 0
+        self.phase = dict["phase"] as? String ?? ""
+    }
+}
+
+/// `~/.tidymac/config.toml`, shared by the app, the CLI and scheduled reports.
+struct CoreConfig: Equatable {
+    var defaultProfile: String
+    var retentionDays: Int
+    var largeFileThresholdMB: Int
+    var staleDays: Int
+    var useCustomThresholds: Bool
+    var autoPurgeExpired: Bool
+    var excludePaths: [String]
+
+    init?(from dict: [String: Any]) {
+        guard let retention = dict["staging_retention_days"] as? Int else { return nil }
+        let profile = dict["default_profile"] as? String ?? "quick"
+        self.defaultProfile = profile == "quick_sweep" ? "quick" : profile == "deep_clean" ? "deep" : profile
+        self.retentionDays = retention
+        self.largeFileThresholdMB = dict["large_file_threshold_mb"] as? Int ?? 500
+        self.staleDays = dict["stale_days"] as? Int ?? 30
+        self.useCustomThresholds = dict["use_custom_thresholds"] as? Bool ?? false
+        self.autoPurgeExpired = dict["auto_purge_expired"] as? Bool ?? true
+        self.excludePaths = dict["exclude_paths"] as? [String] ?? []
+    }
+}
+
+struct StagingStatus: Equatable {
+    let totalSize: UInt64
+    let sessionCount: Int
+    let expiredCount: Int
+    let expiredSize: UInt64
+
+    init?(from dict: [String: Any]) {
+        guard let size = dict["total_size"] as? UInt64 else { return nil }
+        self.totalSize = size
+        self.sessionCount = dict["session_count"] as? Int ?? 0
+        self.expiredCount = dict["expired_count"] as? Int ?? 0
+        self.expiredSize = dict["expired_size"] as? UInt64 ?? 0
+    }
+}
+
+struct PurgeResult {
+    let purgedSessions: Int
+    let bytesFreed: UInt64
+    let errors: [String]
+
+    init?(from dict: [String: Any]) {
+        self.purgedSessions = dict["purged_sessions"] as? Int ?? 0
+        self.bytesFreed = dict["bytes_freed"] as? UInt64 ?? 0
+        self.errors = dict["errors"] as? [String] ?? []
+    }
+}
+
+struct VolumeUsage: Equatable {
+    let total: UInt64
+    let used: UInt64
+    let available: UInt64
+
+    var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
+    var usedPercentage: Int { Int((usedFraction * 100).rounded()) }
+
+    init?(from dict: [String: Any]) {
+        guard let total = dict["total_capacity"] as? UInt64, total > 0 else { return nil }
+        self.total = total
+        self.used = dict["used"] as? UInt64 ?? 0
+        self.available = dict["available"] as? UInt64 ?? 0
+    }
+}
+
+struct StartupItemInfo: Identifiable, Hashable {
+    var id: String { filePath }
+    let label: String
+    let kind: String
+    let program: String?
+    let enabled: Bool
+    let filePath: String
+    let runAtLoad: Bool
+    /// System items need administrator rights, which TidyMac never asks for.
+    let canToggle: Bool
+    /// The program it starts no longer exists, usually after an app was deleted.
+    let programMissing: Bool
+
+    /// macOS uses reverse-DNS labels; the last meaningful part reads best.
+    var displayName: String {
+        guard let program = program, !program.isEmpty else { return label }
+        if let range = program.range(of: ".app/") {
+            return (String(program[..<range.lowerBound]) as NSString).lastPathComponent
+        }
+        return (program as NSString).lastPathComponent
+    }
+
+    init?(from dict: [String: Any]) {
+        guard let label = dict["label"] as? String else { return nil }
+        self.label = label
+        self.kind = dict["kind"] as? String ?? ""
+        self.program = dict["program"] as? String
+        self.enabled = dict["enabled"] as? Bool ?? false
+        self.filePath = dict["file_path"] as? String ?? label
+        self.runAtLoad = dict["run_at_load"] as? Bool ?? false
+        self.canToggle = dict["can_toggle"] as? Bool ?? false
+        self.programMissing = dict["program_missing"] as? Bool ?? false
+    }
 }
 
 // MARK: - Data Models
@@ -361,7 +530,7 @@ struct ScanResult {
     let profile: String
     let durationSecs: Double
     let totalReclaimable: UInt64
-    let totalReclaimableFormatted: String
+    var totalReclaimableFormatted: String { formatBytes(totalReclaimable) }
     let totalFiles: Int
     let items: [ScanItem]
     let errors: [String]
@@ -372,7 +541,6 @@ struct ScanResult {
         self.profile = profile
         self.durationSecs = dict["duration_secs"] as? Double ?? 0
         self.totalReclaimable = dict["total_reclaimable"] as? UInt64 ?? 0
-        self.totalReclaimableFormatted = dict["total_reclaimable_formatted"] as? String ?? "0 B"
         self.totalFiles = dict["total_files"] as? Int ?? 0
         self.errors = dict["errors"] as? [String] ?? []
         self.items = (dict["items"] as? [[String: Any]] ?? []).compactMap { ScanItem(from: $0) }
@@ -383,14 +551,13 @@ struct ScanEntry: Identifiable, Hashable {
     var id: String { path }
     let path: String
     let sizeBytes: UInt64
-    let sizeFormatted: String
+    var sizeFormatted: String { formatBytes(sizeBytes) }
     let modified: String?
 
     init?(from dict: [String: Any]) {
         guard let path = dict["path"] as? String else { return nil }
         self.path = path
         self.sizeBytes = dict["size_bytes"] as? UInt64 ?? 0
-        self.sizeFormatted = dict["size_formatted"] as? String ?? "0 B"
         self.modified = dict["modified"] as? String
     }
 
@@ -404,9 +571,9 @@ struct ScanItem: Identifiable {
     let category: String
     let path: String
     let sizeBytes: UInt64
-    let sizeFormatted: String
+    var sizeFormatted: String { formatBytes(sizeBytes) }
     let reclaimableBytes: UInt64
-    let reclaimableFormatted: String
+    var reclaimableFormatted: String { formatBytes(reclaimableBytes) }
     let fileCount: Int
     let entryCount: Int
     let safety: String
@@ -415,15 +582,6 @@ struct ScanItem: Identifiable {
     let cleanable: Bool
     let toolAction: String?
     let entries: [ScanEntry]
-
-    var safetyColor: String {
-        switch safety {
-        case "Safe": return "green"
-        case "Caution": return "orange"
-        case "Dangerous": return "red"
-        default: return "gray"
-        }
-    }
 
     var icon: String {
         if category.contains("Dev:") { return "wrench.and.screwdriver" }
@@ -445,9 +603,7 @@ struct ScanItem: Identifiable {
         self.category = dict["category"] as? String ?? ""
         self.path = dict["path"] as? String ?? ""
         self.sizeBytes = dict["size_bytes"] as? UInt64 ?? 0
-        self.sizeFormatted = dict["size_formatted"] as? String ?? "0 B"
         self.reclaimableBytes = dict["reclaimable_bytes"] as? UInt64 ?? self.sizeBytes
-        self.reclaimableFormatted = dict["reclaimable_formatted"] as? String ?? self.sizeFormatted
         self.fileCount = dict["file_count"] as? Int ?? 0
         self.entryCount = dict["entry_count"] as? Int ?? 0
         self.safety = dict["safety"] as? String ?? "Caution"
@@ -459,48 +615,18 @@ struct ScanItem: Identifiable {
     }
 }
 
-struct DiskUsageResult {
-    let totalCapacity: UInt64
-    let totalCapacityFormatted: String
-    let used: UInt64
-    let usedFormatted: String
-    let available: UInt64
-    let availableFormatted: String
-    let usedPercentage: Int
-    let categories: [DiskCategory]
-
-    init?(from dict: [String: Any]) {
-        self.totalCapacity = dict["total_capacity"] as? UInt64 ?? 0
-        self.totalCapacityFormatted = dict["total_capacity_formatted"] as? String ?? "0 B"
-        self.used = dict["used"] as? UInt64 ?? 0
-        self.usedFormatted = dict["used_formatted"] as? String ?? "0 B"
-        self.available = dict["available"] as? UInt64 ?? 0
-        self.availableFormatted = dict["available_formatted"] as? String ?? "0 B"
-        self.usedPercentage = dict["used_percentage"] as? Int ?? 0
-
-        if let cats = dict["categories"] as? [[String: Any]] {
-            self.categories = cats.compactMap { DiskCategory(from: $0) }
-        } else {
-            self.categories = []
-        }
-    }
-}
-
 struct DiskCategory: Identifiable {
-    let id = UUID()
+    var id: String { path + name }
     let name: String
-    let icon: String
     let path: String
     let size: UInt64
-    let sizeFormatted: String
+    var sizeFormatted: String { formatBytes(size) }
 
     init?(from dict: [String: Any]) {
         guard let name = dict["name"] as? String else { return nil }
         self.name = name
-        self.icon = dict["icon"] as? String ?? "📁"
         self.path = dict["path"] as? String ?? ""
         self.size = dict["size"] as? UInt64 ?? 0
-        self.sizeFormatted = dict["size_formatted"] as? String ?? "0 B"
     }
 }
 
@@ -515,11 +641,11 @@ struct AppInfo: Identifiable, Hashable {
     let path: String
     let isApple: Bool
     let appSize: UInt64
-    let appSizeFormatted: String
+    var appSizeFormatted: String { formatBytes(appSize) }
     let totalSize: UInt64
-    let totalSizeFormatted: String
+    var totalSizeFormatted: String { formatBytes(totalSize) }
     let leftoversSize: UInt64
-    let leftoversFormatted: String
+    var leftoversFormatted: String { formatBytes(leftoversSize) }
     let source: String
     let lastOpened: String?
     let associatedFiles: [AssociatedFileInfo]
@@ -539,11 +665,8 @@ struct AppInfo: Identifiable, Hashable {
         self.path = dict["path"] as? String ?? ""
         self.isApple = dict["is_apple"] as? Bool ?? false
         self.appSize = dict["app_size"] as? UInt64 ?? 0
-        self.appSizeFormatted = dict["app_size_formatted"] as? String ?? "0 B"
         self.totalSize = dict["total_size"] as? UInt64 ?? 0
-        self.totalSizeFormatted = dict["total_size_formatted"] as? String ?? "0 B"
         self.leftoversSize = dict["leftovers_size"] as? UInt64 ?? 0
-        self.leftoversFormatted = dict["leftovers_formatted"] as? String ?? "0 B"
         self.source = dict["source"] as? String ?? ""
         self.lastOpened = dict["last_opened"] as? String
         self.associatedFiles = (dict["associated_files"] as? [[String: Any]] ?? []).compactMap { AssociatedFileInfo(from: $0) }
@@ -554,7 +677,7 @@ struct AssociatedFileInfo: Identifiable, Hashable {
     var id: String { path }
     let path: String
     let size: UInt64
-    let sizeFormatted: String
+    var sizeFormatted: String { formatBytes(size) }
     let kind: String
     let matchedBy: String
     let needsConfirmation: Bool
@@ -563,7 +686,6 @@ struct AssociatedFileInfo: Identifiable, Hashable {
     init?(from dict: [String: Any]) {
         self.path = dict["path"] as? String ?? ""
         self.size = dict["size"] as? UInt64 ?? 0
-        self.sizeFormatted = dict["size_formatted"] as? String ?? "0 B"
         self.kind = dict["kind"] as? String ?? ""
         self.matchedBy = dict["matched_by"] as? String ?? ""
         self.needsConfirmation = dict["needs_confirmation"] as? Bool ?? false
@@ -578,13 +700,12 @@ struct SkippedInfo: Identifiable, Hashable {
 }
 
 struct CleanResult {
-    let error: String?
     let mode: String
     let filesRemoved: Int
     let bytesFreed: UInt64
-    let bytesFreedFormatted: String
+    var bytesFreedFormatted: String { formatBytes(bytesFreed) }
     let bytesStaged: UInt64
-    let bytesStagedFormatted: String
+    var bytesStagedFormatted: String { formatBytes(bytesStaged) }
     let sessionId: String?
     let expiresAt: String?
     let errors: [String]
@@ -595,13 +716,10 @@ struct CleanResult {
     var isSoftDelete: Bool { mode == "soft_delete" }
 
     init?(from dict: [String: Any]) {
-        self.error = dict["error"] as? String
         self.mode = dict["mode"] as? String ?? ""
         self.filesRemoved = dict["files_removed"] as? Int ?? 0
         self.bytesFreed = dict["bytes_freed"] as? UInt64 ?? 0
-        self.bytesFreedFormatted = dict["bytes_freed_formatted"] as? String ?? "0 B"
         self.bytesStaged = dict["bytes_staged"] as? UInt64 ?? 0
-        self.bytesStagedFormatted = dict["bytes_staged_formatted"] as? String ?? "0 B"
         self.sessionId = dict["session_id"] as? String
         self.expiresAt = dict["expires_at"] as? String
         self.errors = dict["errors"] as? [String] ?? []
@@ -618,12 +736,11 @@ struct PrivacyResult {
     let browserProfiles: [BrowserProfileInfo]
     let trackingApps: [TrackingAppInfo]
     let totalPrivacyDataSize: UInt64
-    let totalPrivacyDataFormatted: String
+    var totalPrivacyDataFormatted: String { formatBytes(totalPrivacyDataSize) }
     let cookieLocationsCount: Int
 
     init?(from dict: [String: Any]) {
         self.totalPrivacyDataSize = dict["total_privacy_data_size"] as? UInt64 ?? 0
-        self.totalPrivacyDataFormatted = dict["total_privacy_data_formatted"] as? String ?? "0 B"
         self.cookieLocationsCount = dict["cookie_locations_count"] as? Int ?? 0
 
         if let profiles = dict["browser_profiles"] as? [[String: Any]] {
@@ -645,24 +762,21 @@ struct BrowserProfileInfo: Identifiable {
     let browser: String
     let running: Bool
     let cookiesSize: UInt64
-    let cookiesSizeFormatted: String
+    var cookiesSizeFormatted: String { formatBytes(cookiesSize) }
     let historySize: UInt64
     let cacheSize: UInt64
-    let cacheSizeFormatted: String
+    var cacheSizeFormatted: String { formatBytes(cacheSize) }
     let totalSize: UInt64
-    let totalSizeFormatted: String
+    var totalSizeFormatted: String { formatBytes(totalSize) }
 
     init?(from dict: [String: Any]) {
         guard let browser = dict["browser"] as? String else { return nil }
         self.browser = browser
         self.running = dict["running"] as? Bool ?? false
         self.cookiesSize = dict["cookies_size"] as? UInt64 ?? 0
-        self.cookiesSizeFormatted = dict["cookies_size_formatted"] as? String ?? "0 B"
         self.historySize = dict["history_size"] as? UInt64 ?? 0
         self.cacheSize = dict["cache_size"] as? UInt64 ?? 0
-        self.cacheSizeFormatted = dict["cache_size_formatted"] as? String ?? "0 B"
         self.totalSize = dict["total_size"] as? UInt64 ?? 0
-        self.totalSizeFormatted = dict["total_size_formatted"] as? String ?? "0 B"
     }
 }
 
@@ -671,56 +785,94 @@ struct TrackingAppInfo: Identifiable {
     let name: String
     let kind: String
     let dataSize: UInt64
-    let dataSizeFormatted: String
+    var dataSizeFormatted: String { formatBytes(dataSize) }
 
     init?(from dict: [String: Any]) {
         guard let name = dict["name"] as? String else { return nil }
         self.name = name
         self.kind = dict["kind"] as? String ?? ""
         self.dataSize = dict["data_size"] as? UInt64 ?? 0
-        self.dataSizeFormatted = dict["data_size_formatted"] as? String ?? "0 B"
     }
 }
 
+struct DockerPart: Identifiable {
+    var id: String { name }
+    let name: String
+    let icon: String
+    let count: Int?
+    let size: UInt64
+}
+
 struct DockerResult {
+    let parts: [DockerPart]
     let installed: Bool
     let running: Bool
     let totalSize: UInt64
-    let totalSizeFormatted: String
+    var totalSizeFormatted: String { formatBytes(totalSize) }
     let reclaimable: UInt64
-    let reclaimableFormatted: String
+    var reclaimableFormatted: String { formatBytes(reclaimable) }
 
     init?(from dict: [String: Any]) {
         self.installed = dict["installed"] as? Bool ?? false
         self.running = dict["running"] as? Bool ?? false
         self.totalSize = dict["total_size"] as? UInt64 ?? 0
-        self.totalSizeFormatted = dict["total_size_formatted"] as? String ?? "0 B"
         self.reclaimable = dict["reclaimable"] as? UInt64 ?? 0
-        self.reclaimableFormatted = dict["reclaimable_formatted"] as? String ?? "0 B"
+        func part(_ key: String, _ name: String, _ icon: String) -> DockerPart {
+            let d = dict[key] as? [String: Any] ?? [:]
+            return DockerPart(name: name, icon: icon, count: d["count"] as? Int, size: d["size"] as? UInt64 ?? 0)
+        }
+        self.parts = [
+            part("images", "Images", "square.stack.3d.up"),
+            part("containers", "Containers", "shippingbox"),
+            part("volumes", "Volumes", "cylinder"),
+            part("build_cache", "Build cache", "hammer"),
+        ]
+    }
+}
+
+struct DockerPruneInfo {
+    let containersRemoved: Int
+    let imagesRemoved: Int
+    let volumesRemoved: Int
+    let bytesFreed: UInt64
+    let errors: [String]
+
+    init?(from dict: [String: Any]) {
+        self.containersRemoved = dict["containers_removed"] as? Int ?? 0
+        self.imagesRemoved = dict["images_removed"] as? Int ?? 0
+        self.volumesRemoved = dict["volumes_removed"] as? Int ?? 0
+        self.bytesFreed = dict["bytes_freed"] as? UInt64 ?? 0
+        self.errors = dict["errors"] as? [String] ?? []
     }
 }
 
 struct UndoSession: Identifiable {
-    let id = UUID()
+    var id: String { sessionId }
     let sessionId: String
     let profile: String
-    let timestamp: String
+    let date: Date?
+    let expires: Date?
+    /// What the session still occupies on disk.
+    let stagedSize: UInt64
     let mode: String
     let totalFiles: Int
     let totalBytes: UInt64
-    let totalBytesFormatted: String
+    var totalBytesFormatted: String { formatBytes(totalBytes) }
     let restored: Bool
     let isExpired: Bool
+
+    var canUndo: Bool { mode == "soft_delete" && !restored && !isExpired }
 
     init?(from dict: [String: Any]) {
         guard let sid = dict["session_id"] as? String else { return nil }
         self.sessionId = sid
         self.profile = dict["profile"] as? String ?? ""
-        self.timestamp = dict["timestamp"] as? String ?? ""
+        self.date = Dates.parse(dict["timestamp"] as? String)
+        self.expires = Dates.parse(dict["expires_at"] as? String)
+        self.stagedSize = dict["staged_size"] as? UInt64 ?? 0
         self.mode = dict["mode"] as? String ?? ""
         self.totalFiles = dict["total_files"] as? Int ?? 0
         self.totalBytes = dict["total_bytes"] as? UInt64 ?? 0
-        self.totalBytesFormatted = dict["total_bytes_formatted"] as? String ?? "0 B"
         self.restored = dict["restored"] as? Bool ?? false
         self.isExpired = dict["is_expired"] as? Bool ?? false
     }
@@ -730,20 +882,22 @@ struct UndoResult {
     let sessionId: String
     let restoredCount: Int
     let restoredBytes: UInt64
-    let restoredBytesFormatted: String
+    var restoredBytesFormatted: String { formatBytes(restoredBytes) }
+    /// Items that couldn't be put back; they stay in the undo area.
+    let remaining: Int
     let errors: [String]
 
     init?(from dict: [String: Any]) {
         self.sessionId = dict["session_id"] as? String ?? ""
+        self.remaining = dict["remaining"] as? Int ?? 0
         self.restoredCount = dict["restored_count"] as? Int ?? 0
         self.restoredBytes = dict["restored_bytes"] as? UInt64 ?? 0
-        self.restoredBytesFormatted = dict["restored_bytes_formatted"] as? String ?? "0 B"
         self.errors = dict["errors"] as? [String] ?? []
     }
 }
 
 struct ProfileInfo: Identifiable {
-    let id = UUID()
+    var id: String { name }
     let name: String
     let description: String
     let aggression: String
@@ -754,29 +908,37 @@ struct ProfileInfo: Identifiable {
         self.description = dict["description"] as? String ?? ""
         self.aggression = dict["aggression"] as? String ?? ""
     }
+
+    var title: String { ProfileInfo.title(for: name) }
+
+    static func title(for name: String) -> String {
+        switch name {
+        case "quick", "quick_sweep": return "Quick sweep"
+        case "deep", "deep_clean": return "Deep clean"
+        default:
+            let words = name.replacingOccurrences(of: "_", with: " ")
+            return words.prefix(1).uppercased() + words.dropFirst()
+        }
+    }
 }
 
 struct AppCleanResult {
-    let error: String?
     let appName: String
     let filesRemoved: Int
     let bytesFreed: UInt64
-    let bytesFreedFormatted: String
+    var bytesFreedFormatted: String { formatBytes(bytesFreed) }
     let bytesStaged: UInt64
-    let bytesStagedFormatted: String
+    var bytesStagedFormatted: String { formatBytes(bytesStaged) }
     let sessionId: String?
     let removedPaths: [String]
     let skipped: [String]
     let errors: [String]
 
     init?(from dict: [String: Any]) {
-        self.error = dict["error"] as? String
         self.appName = dict["app_name"] as? String ?? ""
         self.filesRemoved = dict["files_removed"] as? Int ?? 0
         self.bytesFreed = dict["bytes_freed"] as? UInt64 ?? 0
-        self.bytesFreedFormatted = dict["bytes_freed_formatted"] as? String ?? "0 B"
         self.bytesStaged = dict["bytes_staged"] as? UInt64 ?? 0
-        self.bytesStagedFormatted = dict["bytes_staged_formatted"] as? String ?? "0 B"
         self.sessionId = dict["session_id"] as? String
         self.removedPaths = dict["removed_paths"] as? [String] ?? []
         self.skipped = dict["skipped"] as? [String] ?? []
@@ -818,14 +980,13 @@ struct OrphanGroupInfo: Identifiable {
     var id: String { bundleId }
     let bundleId: String
     let totalSize: UInt64
-    let totalSizeFormatted: String
+    var totalSizeFormatted: String { formatBytes(totalSize) }
     let files: [AssociatedFileInfo]
 
     init?(from dict: [String: Any]) {
         guard let id = dict["bundle_id"] as? String else { return nil }
         self.bundleId = id
         self.totalSize = dict["total_size"] as? UInt64 ?? 0
-        self.totalSizeFormatted = dict["total_size_formatted"] as? String ?? "0 B"
         self.files = (dict["files"] as? [[String: Any]] ?? []).compactMap { AssociatedFileInfo(from: $0) }
     }
 }
@@ -836,7 +997,7 @@ struct DupMember: Identifiable, Hashable {
     var id: String { path }
     let path: String
     let sizeBytes: UInt64
-    let sizeFormatted: String
+    var sizeFormatted: String { formatBytes(sizeBytes) }
     let similarity: Double
 }
 
@@ -844,19 +1005,17 @@ struct DupGroup: Identifiable {
     let id = UUID()
     let matchType: String
     let wastedBytes: UInt64
-    let wastedFormatted: String
+    var wastedFormatted: String { formatBytes(wastedBytes) }
     let members: [DupMember]
 
     init?(from dict: [String: Any]) {
         self.matchType = dict["match_type"] as? String ?? ""
         self.wastedBytes = dict["wasted_bytes"] as? UInt64 ?? 0
-        self.wastedFormatted = dict["wasted_formatted"] as? String ?? "0 B"
         self.members = (dict["members"] as? [[String: Any]] ?? []).compactMap {
             guard let p = $0["path"] as? String else { return nil }
             return DupMember(
                 path: p,
                 sizeBytes: $0["size_bytes"] as? UInt64 ?? 0,
-                sizeFormatted: $0["size_formatted"] as? String ?? "0 B",
                 similarity: $0["similarity"] as? Double ?? 1
             )
         }
@@ -865,18 +1024,15 @@ struct DupGroup: Identifiable {
 }
 
 struct DupResult {
-    let error: String?
     let filesScanned: Int
     let totalWasted: UInt64
-    let totalWastedFormatted: String
+    var totalWastedFormatted: String { formatBytes(totalWasted) }
     let exactGroups: [DupGroup]
     let similarGroups: [DupGroup]
 
     init?(from dict: [String: Any]) {
-        self.error = dict["error"] as? String
         self.filesScanned = dict["files_scanned"] as? Int ?? 0
         self.totalWasted = dict["total_wasted"] as? UInt64 ?? 0
-        self.totalWastedFormatted = dict["total_wasted_formatted"] as? String ?? "0 B"
         self.exactGroups = (dict["exact_groups"] as? [[String: Any]] ?? []).compactMap { DupGroup(from: $0) }
         self.similarGroups = (dict["similar_groups"] as? [[String: Any]] ?? []).compactMap { DupGroup(from: $0) }
     }

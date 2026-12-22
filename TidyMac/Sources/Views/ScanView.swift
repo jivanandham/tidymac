@@ -3,561 +3,311 @@ import SwiftUI
 struct ScanView: View {
     @ObservedObject var viewModel: AppViewModel
 
+    private var subtitle: String {
+        let description = viewModel.profiles.first { $0.name == viewModel.selectedProfile }?.description ?? ""
+        return description.isEmpty ? "Find files you can do without" : description
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Toolbar
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Scan & Clean")
-                        .font(.largeTitle)
-                        .fontWeight(.bold)
-                    Text("Find and remove junk files safely")
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Picker("Profile", selection: $viewModel.selectedProfile) {
-                    Text("Quick Sweep").tag("quick")
-                    Text("Developer").tag("developer")
-                    Text("Creative").tag("creative")
-                    Text("Deep Clean").tag("deep")
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 400)
-
-                Button {
-                    viewModel.runScan()
-                } label: {
-                    Label("Scan", systemImage: "magnifyingglass")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(TidyTheme.sapphire)
-                .disabled(viewModel.isScanning)
-                .accessibilityLabel("Start Scan")
+            PageHeader(title: "Scan & clean", subtitle: subtitle) {
+                ProfilePicker(viewModel: viewModel, selection: $viewModel.selectedProfile)
+                    .fixedSize()
+                    .disabled(viewModel.scan.isLoading)
+                Button(viewModel.scan.value == nil ? "Scan" : "Scan again") { viewModel.runScan() }
+                    .disabled(viewModel.scan.isLoading || viewModel.activity != nil)
+                    .help("Scan with this profile (⌘R)")
             }
-            .padding()
-
             Divider()
+            FullDiskAccessNotice(viewModel: viewModel)
 
-            if !viewModel.hasFullDiskAccess {
-                PermissionBanner(viewModel: viewModel)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            if let error = viewModel.scanError {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(TidyTheme.amber)
-                    Text(error).font(.callout)
-                    Spacer()
+            if viewModel.scan.isLoading {
+                ScanProgressView(viewModel: viewModel)
+            } else if let result = viewModel.scan.value {
+                if result.items.isEmpty {
+                    EmptyState(title: "Nothing to clean", icon: "checkmark.seal",
+                               message: "This profile found nothing worth removing. A deeper profile may find more.")
+                } else {
+                    ScanResultsView(viewModel: viewModel, result: result)
                 }
-                .padding(10)
-                .background(TidyTheme.amber.opacity(0.08))
-            }
-
-            if viewModel.isScanning {
-                Spacer()
-                ScanningAnimation(profile: viewModel.selectedProfile) {
-                    viewModel.cancelScan()
+            } else if let error = viewModel.scan.error {
+                EmptyState(title: "The scan didn't finish", icon: "exclamationmark.triangle", message: error) {
+                    Button("Scan again") { viewModel.runScan() }
                 }
-                Spacer()
-            } else if let result = viewModel.scanResult {
-                ScanResultsView(viewModel: viewModel, result: result)
             } else {
-                Spacer()
-                ContentUnavailableView(
-                    "Ready to Scan",
-                    systemImage: "magnifyingglass",
-                    description: Text("Select a profile and click Scan to find reclaimable space")
-                )
-                Spacer()
+                EmptyState(title: "Ready to scan", icon: "sparkles",
+                           message: "Scanning only looks. You choose what goes, and can undo it for \(viewModel.undoWindow).") {
+                    Button("Scan now") { viewModel.runScan() }
+                        .buttonStyle(.borderedProminent)
+                }
             }
-        }
-        .alert("Confirm Clean", isPresented: $viewModel.showCleanConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Move to Undo Area (Recoverable)") {
-                viewModel.runClean(mode: "soft")
-            }
-            Button("Delete Permanently", role: .destructive) {
-                viewModel.runClean(mode: "hard")
-            }
-        } message: {
-            Text(confirmMessage)
-        }
-        .sheet(isPresented: $viewModel.showCleanResult) {
-            CleanResultSheet(result: viewModel.cleanResult)
-        }
-        .sheet(isPresented: $viewModel.showActionResult) {
-            CleanResultSheet(result: viewModel.lastActionResult)
         }
     }
 }
 
-extension ScanView {
-    var confirmMessage: String {
-        var text = "Clean \(viewModel.selectedFileCount) items (\(viewModel.selectedSizeFormatted)) from \(viewModel.selectedItemCount) selected categories?\n\n"
-        text += "\"Move to Undo Area\" keeps them for 7 days so you can restore them from History. Disk space is freed when they expire or when you empty the undo area."
-        if viewModel.selectionIncludesTools {
-            text += "\n\nSome items are cleaned by their own tool (simctl, docker, go) and can't be undone."
-        }
-        return text
-    }
-}
+// MARK: - Progress
 
-// MARK: - Scanning Animation
-
-struct ScanningAnimation: View {
-    let profile: String
-    @State private var rotation: Double = 0
-    @State private var scale: CGFloat = 1.0
+private struct ScanProgressView: View {
+    @ObservedObject var viewModel: AppViewModel
 
     var body: some View {
-        VStack(spacing: 20) {
-            ZStack {
-                // Outer pulsing ring
-                Circle()
-                    .stroke(TidyTheme.scanGradient, lineWidth: 3)
-                    .frame(width: 80, height: 80)
-                    .scaleEffect(scale)
-                    .opacity(2.0 - Double(scale))
+        let progress = viewModel.scanProgress
+        VStack(spacing: 14) {
+            Text(formatBytes(progress?.bytesFound ?? 0))
+                .font(.system(size: 40, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(.default, value: progress?.bytesFound)
+            Text("found so far").foregroundStyle(.secondary)
 
-                // Rotating scan icon
-                Image(systemName: "viewfinder")
-                    .font(.system(size: 36))
-                    .foregroundStyle(TidyTheme.scanGradient)
-                    .rotationEffect(.degrees(rotation))
+            if let progress = progress, progress.total > 0 {
+                ProgressView(value: progress.fraction)
+                    .accessibilityLabel("Scan progress")
+            } else {
+                ProgressView().progressViewStyle(.linear)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Scanning animation")
-            .onAppear {
-                withAnimation(.linear(duration: 3).repeatForever(autoreverses: false)) {
-                    rotation = 360
+
+            HStack {
+                Text(progress?.phase.isEmpty == false ? "Checking \(progress?.phase ?? "")" : "Starting…")
+                    .lineLimit(1)
+                Spacer()
+                if let start = viewModel.scanStarted {
+                    Text(start, style: .timer).monospacedDigit()
                 }
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
-                    scale = 1.3
-                }
             }
+            .font(.callout)
+            .foregroundStyle(.secondary)
 
-            Text("Scanning your Mac...")
-                .font(.title3)
-                .fontWeight(.medium)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 6) {
-                PulsingDot(color: TidyTheme.teal)
-                PulsingDot(color: TidyTheme.sapphire)
-                PulsingDot(color: TidyTheme.emerald)
-            }
-
-            Text("Profile: \(profile)")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-
-            Button(role: .destructive, action: onCancel) {
-                Label("Cancel Scan", systemImage: "xmark.circle")
-            }
-            .buttonStyle(.bordered)
-            .padding(.top, 10)
+            Button("Stop scan") { viewModel.cancel(.scan) }
+                .keyboardShortcut(.cancelAction)
+                .padding(.top, 6)
         }
+        .frame(width: 380)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-
-    let onCancel: () -> Void
 }
 
-// MARK: - Scan Results
+// MARK: - Results
 
-struct ScanResultsView: View {
+private enum ScanSort: String, CaseIterable, Identifiable {
+    case size = "Size"
+    case name = "Name"
+    var id: String { rawValue }
+}
+
+private struct ScanResultsView: View {
     @ObservedObject var viewModel: AppViewModel
     let result: ScanResult
+    @State private var search = ""
+    @State private var sort = ScanSort.size
+    @State private var confirmClean = false
+
+    private var visible: [ScanItem] {
+        let found = search.isEmpty ? result.items : result.items.filter { item in
+            item.name.localizedCaseInsensitiveContains(search)
+                || item.category.localizedCaseInsensitiveContains(search)
+                || item.entries.contains { $0.path.localizedCaseInsensitiveContains(search) }
+        }
+        switch sort {
+        case .size: return found.sorted { $0.sizeBytes > $1.sizeBytes }
+        case .name: return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
 
     var body: some View {
+        let items = visible
         VStack(spacing: 0) {
             HStack(spacing: 24) {
-                SummaryStat(icon: "externaldrive.fill", color: TidyTheme.amber, value: result.totalReclaimableFormatted, label: "Reclaimable")
-                Divider().frame(height: 36)
-                SummaryStat(icon: "doc.on.doc", color: TidyTheme.sapphire, value: "\(result.totalFiles)", label: "Files")
-                Divider().frame(height: 36)
-                SummaryStat(icon: "timer", color: TidyTheme.emerald, value: String(format: "%.1fs", result.durationSecs), label: "Scan Time")
-
+                Stat(value: result.totalReclaimableFormatted, label: "Can be cleaned", icon: "externaldrive", color: TidyTheme.amber)
+                Stat(value: result.totalFiles.formatted(), label: "Files", icon: "doc.on.doc")
                 Spacer()
-
-                HStack(spacing: 8) {
-                    Button("Select All") {
+                Picker("Sort by", selection: $sort) {
+                    ForEach(ScanSort.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .fixedSize()
+                Menu("Select") {
+                    Button("Everything marked safe") { viewModel.selectSafeItems(of: result) }
+                    Button("Everything") {
                         viewModel.selectedItems = Set(result.items.filter { $0.cleanable }.map { $0.id })
                     }
-                    .buttonStyle(.bordered).controlSize(.small)
-
-                    Button("Safe Only") {
-                        viewModel.selectedItems = Set(result.items.filter { $0.safety == "Safe" && $0.cleanable }.map { $0.id })
-                    }
-                    .buttonStyle(.bordered).controlSize(.small)
-
-                    Button("None") { viewModel.selectedItems.removeAll() }
-                        .buttonStyle(.bordered).controlSize(.small)
+                    Button("Nothing") { viewModel.selectedItems = [] }
                 }
-
-                Button {
-                    viewModel.showCleanConfirm = true
-                } label: {
-                    Label(
-                        viewModel.selectedItemCount > 0
-                            ? "Clean \(viewModel.selectedItemCount) Selected (\(viewModel.selectedSizeFormatted))"
-                            : "Clean Selected",
-                        systemImage: "trash"
-                    )
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(TidyTheme.amber)
-                .disabled(viewModel.isCleaning || viewModel.selectedItems.isEmpty)
-
-                if viewModel.isCleaning {
-                    ProgressView().scaleEffect(0.8)
-                }
+                .fixedSize()
             }
-            .padding()
-            .background(.ultraThinMaterial)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
 
-            Divider()
-
-            List {
-                section(title: "Safe to Remove", icon: "checkmark.shield.fill", color: TidyTheme.emerald,
-                        items: result.items.filter { $0.safety == "Safe" && !$0.reviewOnly })
-                section(title: "Review Recommended", icon: "exclamationmark.triangle.fill", color: TidyTheme.amber,
-                        items: result.items.filter { $0.safety != "Safe" && !$0.reviewOnly })
-                section(title: "Large Files — review and remove one by one", icon: "doc.zipper", color: TidyTheme.sapphire,
-                        items: result.items.filter { $0.reviewOnly })
-
-                if !result.errors.isEmpty {
-                    Section("Notes") {
-                        ForEach(result.errors, id: \.self) { e in
-                            Text(e).font(.caption).foregroundStyle(.secondary)
+            if items.isEmpty {
+                EmptyState(title: "No match", icon: "magnifyingglass", message: "Nothing in these results contains “\(search)”.") {
+                    Button("Clear search") { search = "" }
+                }
+            } else {
+                List {
+                    section("Safe to remove", "Rebuilt automatically when needed", items.filter { $0.safety == "Safe" && !$0.reviewOnly })
+                    section("Have a look first", "Usually fine, but worth checking", items.filter { $0.safety != "Safe" && !$0.reviewOnly })
+                    section("Large files", "Your own files: remove them one by one", items.filter { $0.reviewOnly })
+                    if !result.errors.isEmpty {
+                        Section("Not everything could be checked") {
+                            ForEach(Array(result.errors.enumerated()), id: \.offset) { _, line in
+                                Text(line).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
+                .listStyle(.inset)
             }
-            .listStyle(.inset(alternatesRowBackgrounds: true))
+
+            ActionBar(summary: viewModel.selectedItems.isEmpty ? "Nothing selected" : "\(formatBytes(viewModel.selectedBytes)) selected",
+                      detail: counted(viewModel.selectedFileCount, "item")) {
+                Button("Clean selected…") { confirmClean = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.activity != nil || viewModel.selectedFileCount == 0)
+            }
         }
+        .searchable(text: $search, prompt: "Search results")
+        .confirmationDialog("Clean \(counted(viewModel.selectedFileCount, "item")) (\(formatBytes(viewModel.selectedBytes)))?",
+                            isPresented: $confirmClean) {
+            Button("Move to undo area") { viewModel.runClean(permanently: false) }
+            Button("Delete permanently", role: .destructive) { viewModel.runClean(permanently: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(confirmMessage)
+        }
+    }
+
+    private var confirmMessage: String {
+        var text = "In the undo area they can be put back for \(viewModel.undoWindow); the space is freed after that. Deleting permanently frees it now."
+        if viewModel.selectionIncludesTools {
+            text += "\n\nSome of the selection is cleaned by its own tool (such as simctl or docker) and can't be undone either way."
+        }
+        return text
     }
 
     @ViewBuilder
-    private func section(title: String, icon: String, color: Color, items: [ScanItem]) -> some View {
+    private func section(_ title: String, _ hint: String, _ items: [ScanItem]) -> some View {
         if !items.isEmpty {
             Section {
-                ForEach(items) { item in
-                    ScanItemRow(item: item, viewModel: viewModel)
-                }
+                ForEach(items) { ScanItemRow(item: $0, viewModel: viewModel) }
             } header: {
                 HStack {
-                    Image(systemName: icon).foregroundStyle(color)
                     Text(title).fontWeight(.semibold)
+                    Text(hint).foregroundStyle(.secondary)
                     Spacer()
-                    Text(formatBytes(items.reduce(UInt64(0)) { $0 + $1.sizeBytes }))
-                        .foregroundStyle(.secondary)
+                    Text(formatBytes(items.reduce(UInt64(0)) { $0 + $1.sizeBytes })).monospacedDigit()
                 }
             }
         }
     }
-
-    private func formatBytes(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-    }
 }
 
-struct SummaryStat: View {
-    let icon: String
-    let color: Color
-    let value: String
-    let label: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon).foregroundStyle(color)
-            VStack(alignment: .leading) {
-                Text(value).font(.title3).fontWeight(.bold)
-                Text(label).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-struct ScanItemRow: View {
+private struct ScanItemRow: View {
     let item: ScanItem
     @ObservedObject var viewModel: AppViewModel
     @State private var expanded = false
 
-    private var isSelected: Bool { viewModel.selectedItems.contains(item.id) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                if item.cleanable {
-                    Button {
-                        if isSelected { viewModel.selectedItems.remove(item.id) } else { viewModel.selectedItems.insert(item.id) }
-                    } label: {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(isSelected ? TidyTheme.sapphire : .secondary)
-                            .font(.title3)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isSelected ? "Selected" : "Not selected")
-                } else {
-                    Image(systemName: "eye").foregroundStyle(.secondary).font(.title3)
-                        .help("Review only — remove items individually below")
+        if item.entries.isEmpty {
+            summary
+        } else {
+            DisclosureGroup(isExpanded: $expanded) {
+                ForEach(item.entries) { EntryRow(entry: $0, item: item, viewModel: viewModel) }
+                if item.entryCount > item.entries.count {
+                    Text("and \(counted(item.entryCount - item.entries.count, "smaller item"))")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
+            } label: {
+                summary
+            }
+        }
+    }
 
-                Image(systemName: item.icon)
-                    .foregroundStyle(safetyColor)
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
+    private var summary: some View {
+        HStack(spacing: 12) {
+            if item.cleanable {
+                SelectionBox(id: item.id, name: item.name, selection: $viewModel.selectedItems)
+            }
+            Image(systemName: item.icon)
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
                     Text(item.name).fontWeight(.medium)
-                    Text(item.reason)
+                    if item.safety == "Dangerous" { Tag("Careful", color: TidyTheme.coral) }
+                }
+                Text(item.reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if let tool = item.toolAction {
+                    Label("Runs “\(tool)”, can't be undone", systemImage: "exclamationmark.triangle")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    if let tool = item.toolAction {
-                        Label("Runs \(tool) — can't be undone", systemImage: "wrench.adjustable")
-                            .font(.caption2)
-                            .foregroundStyle(TidyTheme.amber)
-                    }
-                    if item.hasSharedBlocks {
-                        Label("About \(item.reclaimableFormatted) will actually be freed — the rest is shared with APFS clones", systemImage: "square.on.square")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
                 }
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(item.sizeFormatted).fontWeight(.semibold)
-                    Text("\(item.entryCount) items").font(.caption).foregroundStyle(.secondary)
-                }
-
-                SafetyBadge(safety: item.safety)
-
-                if !item.entries.isEmpty {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
-                    } label: {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(expanded ? "Hide items" : "Show items")
+                if item.hasSharedBlocks {
+                    Text("Frees about \(item.reclaimableFormatted); the rest is shared with copies elsewhere")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-
-            if expanded {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(item.entries) { entry in
-                        EntryRow(entry: entry, item: item, viewModel: viewModel)
-                    }
-                    if item.entryCount > item.entries.count {
-                        Text("… and \(item.entryCount - item.entries.count) smaller items")
-                            .font(.caption2).foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.leading, 48)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(item.sizeFormatted).fontWeight(.medium).monospacedDigit()
+                Text(counted(item.entryCount, "item")).font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)
     }
-
-    private var safetyColor: Color {
-        switch item.safety {
-        case "Safe": return TidyTheme.emerald
-        case "Caution": return TidyTheme.amber
-        default: return TidyTheme.coral
-        }
-    }
 }
 
-struct EntryRow: View {
+private struct EntryRow: View {
     let entry: ScanEntry
     let item: ScanItem
     @ObservedObject var viewModel: AppViewModel
     @State private var confirmRemove = false
 
-    var body: some View {
-        HStack(spacing: 8) {
-            if item.cleanable {
-                let included = !viewModel.excludedEntries.contains(entry.path)
-                Button { viewModel.toggleEntry(entry.path) } label: {
-                    Image(systemName: included ? "checkmark.square" : "square")
-                        .foregroundStyle(included ? TidyTheme.sapphire : .secondary)
+    /// Ticked unless excluded; pointless while the whole item isn't selected.
+    private var included: Binding<Bool> {
+        Binding(
+            get: { viewModel.selectedItems.contains(item.id) && !viewModel.excludedEntries.contains(entry.path) },
+            set: { on in
+                if !on {
+                    viewModel.excludedEntries.insert(entry.path)
+                    return
                 }
-                .buttonStyle(.plain)
-                .help(included ? "Will be cleaned — click to keep" : "Will be kept")
+                viewModel.excludedEntries.remove(entry.path)
+                if !viewModel.selectedItems.contains(item.id) {
+                    // Picking one entry of an unselected item means only that entry.
+                    viewModel.excludedEntries.formUnion(item.entries.map { $0.path }.filter { $0 != entry.path })
+                    viewModel.selectedItems.insert(item.id)
+                }
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(entry.name).font(.caption)
-                Text(entry.path).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+        )
+    }
+
+    /// Entries beyond the listed ones can't be excluded, so single picks need the full list.
+    private var canPick: Bool {
+        viewModel.selectedItems.contains(item.id) || item.entryCount == item.entries.count
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if item.cleanable {
+                Toggle(entry.name, isOn: included)
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .disabled(!canPick)
             }
+            PathLabel(path: entry.path, name: entry.name)
             Spacer()
-            Text(entry.sizeFormatted).font(.caption).foregroundStyle(.secondary)
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
-            } label: { Image(systemName: "magnifyingglass") }
-                .buttonStyle(.plain)
-                .help("Show in Finder")
+            Text(entry.sizeFormatted).foregroundStyle(.secondary).monospacedDigit()
+            ShowInFinderButton(path: entry.path)
             if item.reviewOnly {
                 Button("Remove…") { confirmRemove = true }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
+                    .disabled(viewModel.activity != nil)
             }
         }
-        .alert("Remove \(entry.name)?", isPresented: $confirmRemove) {
+        .confirmationDialog("Remove “\(entry.name)” (\(entry.sizeFormatted))?", isPresented: $confirmRemove) {
+            Button("Move to undo area") { viewModel.removeFiles([entry.path], label: "large file") }
             Button("Cancel", role: .cancel) {}
-            Button("Move to Undo Area") {
-                viewModel.removeFiles([entry.path], label: "large file")
-            }
         } message: {
-            Text("\(entry.sizeFormatted). You can restore it from History for 7 days.")
-        }
-    }
-}
-
-struct SafetyBadge: View {
-    let safety: String
-
-    var body: some View {
-        Text(safety)
-            .font(.caption2)
-            .fontWeight(.medium)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
-    }
-
-    private var color: Color {
-        switch safety {
-        case "Safe": return TidyTheme.emerald
-        case "Caution": return TidyTheme.amber
-        default: return TidyTheme.coral
-        }
-    }
-}
-
-// MARK: - Permission Banner
-
-struct PermissionBanner: View {
-    @ObservedObject var viewModel: AppViewModel
-    
-    var body: some View {
-        HStack(spacing: 16) {
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 24))
-                .foregroundStyle(TidyTheme.sapphire)
-            
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Full Disk Access Recommended")
-                    .fontWeight(.bold)
-                Text("Grant Full Disk Access in macOS System Settings for deep cleaning of browser data and system logs.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            
-            Spacer()
-            
-            Button("Open Settings") {
-                viewModel.openFullDiskAccessSettings()
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(TidyTheme.sapphire)
-            .controlSize(.regular)
-
-            Button("Refresh") {
-                viewModel.checkFullDiskAccess()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-        }
-        .padding()
-        .background(TidyTheme.sapphire.opacity(0.08))
-        .overlay(Rectangle().frame(height: 1).foregroundStyle(TidyTheme.sapphire.opacity(0.15)), alignment: .bottom)
-        .animation(.spring(), value: viewModel.hasFullDiskAccess)
-    }
-}
-
-struct CleanResultSheet: View {
-    let result: CleanResult?
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        VStack(spacing: 16) {
-            if let result = result {
-                if let error = result.error {
-                    Image(systemName: "xmark.octagon.fill").font(.system(size: 44)).foregroundStyle(TidyTheme.coral)
-                    Text("Nothing was cleaned").font(.title2).fontWeight(.bold)
-                    Text(error).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                } else {
-                    let ok = result.errors.isEmpty
-                    Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(size: 44))
-                        .foregroundStyle(ok ? TidyTheme.emerald : TidyTheme.amber)
-
-                    Text(result.mode == "dry_run" ? "Dry Run" : "Clean Complete")
-                        .font(.title2).fontWeight(.bold)
-
-                    VStack(spacing: 8) {
-                        row("Items:", "\(result.filesRemoved)")
-                        if result.isSoftDelete {
-                            row("Moved to undo area:", result.bytesStagedFormatted, color: TidyTheme.sapphire)
-                            Text("Disk space is freed when the session expires or when you empty the undo area in History.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            row("Space freed:", result.bytesFreedFormatted, color: TidyTheme.emerald)
-                        }
-                        if let sid = result.sessionId {
-                            row("Session:", sid, color: .secondary)
-                        }
-                    }
-                    .padding()
-                    .background(TidyTheme.cardBackground, in: RoundedRectangle(cornerRadius: 8))
-
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            list("Ran (can't be undone)", result.toolActions, color: .secondary)
-                            list("Warnings", result.warnings, color: TidyTheme.amber)
-                            list("Errors", result.errors, color: TidyTheme.coral)
-                            if !result.skipped.isEmpty {
-                                Text("Skipped (\(result.skipped.count))").font(.caption).fontWeight(.semibold)
-                                ForEach(result.skipped.prefix(30)) { s in
-                                    Text("• \((s.path as NSString).abbreviatingWithTildeInPath) — \(s.reason)")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 200)
-                }
-            }
-
-            Button("Done") { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .tint(TidyTheme.emerald)
-        }
-        .padding(28)
-        .frame(width: 480)
-    }
-
-    private func row(_ label: String, _ value: String, color: Color = .primary) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(value).fontWeight(.semibold).foregroundStyle(color).lineLimit(1).truncationMode(.middle)
-        }
-    }
-
-    @ViewBuilder
-    private func list(_ title: String, _ lines: [String], color: Color) -> some View {
-        if !lines.isEmpty {
-            Text(title).font(.caption).fontWeight(.semibold)
-            ForEach(lines, id: \.self) { l in
-                Text("• \(l)").font(.caption2).foregroundStyle(color)
-            }
+            Text("You can put it back from History for \(viewModel.undoWindow).")
         }
     }
 }
