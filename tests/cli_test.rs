@@ -1,8 +1,18 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+/// Runs with an empty HOME, so that tests neither touch nor depend on the
+/// undo area, settings and files of whoever runs them.
 fn tidymac() -> Command {
-    Command::cargo_bin("tidymac").unwrap()
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Library/Caches")).unwrap();
+        dir
+    });
+    let mut command = Command::cargo_bin("tidymac").unwrap();
+    command.env("HOME", home.path());
+    command
 }
 
 // ─── Help & version ──────────────────────────────────────────────────────────
@@ -268,5 +278,80 @@ fn test_apps_remove_requires_exact_match() {
         .args(["apps", "remove", "a", "--dry-run"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("doesn't identify a single app").or(predicate::str::contains("No app found")));
+        .stdout(
+            predicate::str::contains("doesn't identify a single app")
+                .or(predicate::str::contains("No app found")),
+        );
+}
+
+// ─── JSON mode ───────────────────────────────────────────────────────────────
+
+/// `--format json` promises that stdout is one JSON document, whatever the state.
+/// Read-only commands only.
+#[test]
+fn test_json_mode_prints_only_json() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("Library/Caches")).unwrap();
+    let check = |command: &str| {
+        let out = tidymac()
+            .env("HOME", home.path())
+            .args(["--format", "json"])
+            .args(command.split(' '))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
+        assert!(
+            parsed.is_ok(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    };
+    let commands = [
+        "scan",
+        "scan --no-cache",
+        "clean --dry-run",
+        "viz",
+        "map",
+        "dup",
+        "privacy scan",
+        "privacy clean --dry-run",
+        "status",
+        "schedule status",
+        "docker",
+        "undo --list",
+        "config show",
+        "apps list",
+        "startup list",
+        "system-data",
+    ];
+    // Some look at the whole Mac and take a while, so run four at a time.
+    std::thread::scope(|scope| {
+        for lane in 0..4 {
+            let check = &check;
+            scope.spawn(move || commands.iter().skip(lane).step_by(4).for_each(|c| check(c)));
+        }
+    });
+}
+
+#[test]
+fn test_docker_volumes_needs_prune() {
+    tidymac().args(["docker", "--volumes"]).assert().failure();
+}
+
+#[test]
+fn test_config_set_rejects_nonsense() {
+    let home = tempfile::tempdir().unwrap();
+    for pair in [
+        ["stale_days", "0"],
+        ["staging_retention_days", "abc"],
+        ["nope", "1"],
+    ] {
+        tidymac()
+            .env("HOME", home.path())
+            .args(["config", "set"])
+            .args(pair)
+            .assert()
+            .failure();
+    }
 }

@@ -1,9 +1,12 @@
 //! Integration tests for the apps detector module.
 
-use std::fs;
-use tempfile::TempDir;
-
 // ─── Tests for AppSource ──────────────────────────────────────────────────────
+
+/// Measured once: a Mac with several Xcodes takes a minute.
+fn apps() -> &'static [tidymac::apps::InstalledApp] {
+    static APPS: std::sync::OnceLock<Vec<tidymac::apps::InstalledApp>> = std::sync::OnceLock::new();
+    APPS.get_or_init(tidymac::apps::discover_apps)
+}
 
 #[test]
 fn test_app_source_display() {
@@ -38,9 +41,9 @@ fn test_associated_kind_display() {
 #[test]
 fn test_discover_apps_returns_vec() {
     // Smoke test: should never panic, may return empty on headless CI
-    let apps = tidymac::apps::detector::discover_apps();
+    let apps = apps();
     // Apps may be empty on minimal CI. Just validate properties on any found app.
-    for app in &apps {
+    for app in apps {
         assert!(!app.name.is_empty(), "App name should not be empty");
         assert!(app.path.exists(), "App path should exist: {:?}", app.path);
         assert!(app.app_size > 0 || app.path.exists(), "App size check");
@@ -75,8 +78,8 @@ fn test_find_associated_files_with_fake_bundle_id() {
 #[test]
 fn test_installed_app_total_size_is_at_least_app_size() {
     // total_size = app_size + associated. associated can be 0 but never negative.
-    let apps = tidymac::apps::detector::discover_apps();
-    for app in &apps {
+    let apps = apps();
+    for app in apps {
         assert!(
             app.total_size >= app.app_size,
             "total_size ({}) should be >= app_size ({}) for {}",

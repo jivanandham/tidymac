@@ -2,55 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
-    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      - name: Build
-        run: cargo build --release
-
-      - name: Run unit tests
-        run: cargo test --lib
-
-      - name: Run integration tests
-        run: cargo test --test hasher_test --test scanner_test --test staging_test
-
-      - name: Run CLI tests
-        run: cargo test --test cli_test
-
-  clippy:
-    name: Lint
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: cargo clippy -- -D warnings 2>/dev/null || cargo clippy
-
   format:
     name: Format
     runs-on: ubuntu-latest
@@ -59,4 +21,52 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt --check 2>/dev/null || true
+      - run: cargo fmt --check
+
+  rust:
+    name: Rust core
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+
+  app:
+    name: Mac app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: Build the core library
+        run: ./scripts/build-ffi.sh
+      - name: Swift tests
+        run: swift test --package-path TidyMac
+        env:
+          TIDYMAC_SCREENSHOTS: ${{ runner.temp }}/screenshots
+      - name: Print previews
+        run: |
+          cd "$RUNNER_TEMP/screenshots"
+          for f in *.png; do
+            sips -Z 1120 -s format jpeg -s formatOptions 55 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "@@BEGIN ${f%.png}"; base64 -b 3000 -i "${f%.png}.jpg"; echo "@@END"
+            rm "${f%.png}.jpg"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          retention-days: 14
+      - name: Build the DMG
+        run: ./scripts/build-dmg.sh
+        env:
+          CODESIGN_IDENTITY: '-'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TidyMac-dmg
+          path: build/TidyMac.dmg
+          retention-days: 14

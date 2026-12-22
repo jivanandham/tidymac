@@ -2,170 +2,81 @@ import SwiftUI
 
 struct DockerView: View {
     @ObservedObject var viewModel: AppViewModel
+    @State private var includeVolumes = false
+    @State private var confirm = false
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Docker")
-                        .font(.largeTitle)
-                        .fontWeight(.bold)
-                    Text("Images, containers, volumes & build cache")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    viewModel.loadDocker()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(viewModel.isLoadingDocker)
+            PageHeader(title: "Docker", subtitle: "Images, containers and build cache") {
+                RefreshButton(isLoading: viewModel.docker.isLoading, label: "Check Docker again") { viewModel.loadDocker() }
             }
-            .padding()
-
             Divider()
-
-            if viewModel.isLoadingDocker {
-                Spacer()
-                ProgressView("Checking Docker...")
-                Spacer()
-            } else if let docker = viewModel.dockerResult {
-                ScrollView {
-                    VStack(spacing: 20) {
-                        // Status
-                        HStack(spacing: 16) {
-                            StatusPill(
-                                label: "Installed",
-                                isActive: docker.installed,
-                                activeColor: .green
-                            )
-                            StatusPill(
-                                label: "Running",
-                                isActive: docker.running,
-                                activeColor: .blue
-                            )
-                            Spacer()
-                        }
-                        .padding(.horizontal)
-
-                        if !docker.installed {
-                            ContentUnavailableView(
-                                "Docker Not Installed",
-                                systemImage: "shippingbox",
-                                description: Text("Install Docker Desktop to manage containers")
-                            )
-                        } else if !docker.running {
-                            ContentUnavailableView(
-                                "Docker Not Running",
-                                systemImage: "power",
-                                description: Text("Start Docker Desktop to see usage details")
-                            )
-                        } else {
-                            // Usage Summary
-                            HStack(spacing: 32) {
-                                DockerStatCard(
-                                    title: "Total Size",
-                                    value: docker.totalSizeFormatted,
-                                    icon: "externaldrive.fill",
-                                    color: .blue
-                                )
-                                DockerStatCard(
-                                    title: "Reclaimable",
-                                    value: docker.reclaimableFormatted,
-                                    icon: "arrow.3.trianglepath",
-                                    color: .orange
-                                )
-                            }
-                            .padding()
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-                            .padding(.horizontal)
-
-                            // Tip
-                            HStack(spacing: 12) {
-                                Image(systemName: "lightbulb.fill")
-                                    .foregroundStyle(.yellow)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Cleanup Tip")
-                                        .font(.subheadline)
-                                        .fontWeight(.semibold)
-                                    Text("Use `docker system prune` for granular control over what gets removed. TidyMac reports Docker data size but recommends using Docker's own tools for cleanup.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding()
-                            .background(.yellow.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                            .padding(.horizontal)
-                        }
-
-                        Spacer(minLength: 20)
+            LoadableContent(state: viewModel.docker, loading: "Asking Docker…", retry: viewModel.loadDocker) { docker in
+                if !docker.installed {
+                    EmptyState(title: "Docker isn't installed", icon: "shippingbox", message: "There is nothing to clean here.")
+                } else if !docker.running {
+                    EmptyState(title: "Docker isn't running", icon: "power", message: "Start Docker to see what it stores.") {
+                        Button("Check again") { viewModel.loadDocker() }
                     }
-                    .padding(.top)
+                } else {
+                    usage(docker)
                 }
-            } else {
-                Spacer()
-                ContentUnavailableView(
-                    "Docker Status",
-                    systemImage: "shippingbox",
-                    description: Text("Click Refresh to check Docker disk usage")
-                )
-                Spacer()
             }
         }
-        .onAppear {
-            if viewModel.dockerResult == nil {
-                viewModel.loadDocker()
+        .onAppear { if viewModel.docker.isIdle { viewModel.loadDocker() } }
+    }
+
+    private func usage(_ docker: DockerResult) -> some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("\(docker.totalSizeFormatted) used by Docker").font(.title3).fontWeight(.semibold)
+                    ForEach(docker.parts) { part in
+                        HStack(spacing: 10) {
+                            Image(systemName: part.icon).foregroundStyle(.secondary).frame(width: 22).accessibilityHidden(true)
+                            Text(part.name)
+                            if let count = part.count {
+                                Text("\(count)").foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            Spacer()
+                            Text(formatBytes(part.size)).monospacedDigit()
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .card()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Clean Docker").font(.headline)
+                    Text("Removes stopped containers, untagged images and the build cache. Running containers and tagged images stay. Docker deletes these itself, so this can't be undone.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle(isOn: $includeVolumes) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Also delete unused volumes")
+                            Text("Volumes hold data such as databases. It is lost for good.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    Button("Clean Docker…") { confirm = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(viewModel.activity != nil)
+                }
+                .card()
             }
+            .padding(20)
         }
-    }
-}
-
-struct StatusPill: View {
-    let label: String
-    let isActive: Bool
-    let activeColor: Color
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(isActive ? activeColor : .gray)
-                .frame(width: 8, height: 8)
-            Text(label)
-                .font(.subheadline)
-                .fontWeight(.medium)
+        .confirmationDialog(includeVolumes ? "Clean Docker and delete unused volumes?" : "Clean Docker?", isPresented: $confirm) {
+            Button(includeVolumes ? "Clean and delete volumes" : "Clean Docker", role: .destructive) {
+                viewModel.pruneDocker(includeVolumes: includeVolumes)
+                includeVolumes = false
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(includeVolumes
+                ? "Data in volumes that no container uses is deleted for good. This can't be undone."
+                : "About \(docker.reclaimableFormatted) can be freed. Volumes stay. This can't be undone.")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(
-            (isActive ? activeColor : .gray).opacity(0.1),
-            in: Capsule()
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Docker \(label): \(isActive ? "Active" : "Inactive")")
-    }
-}
-
-struct DockerStatCard: View {
-    let title: String
-    let value: String
-    let icon: String
-    let color: Color
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.title)
-                .foregroundStyle(color)
-            Text(value)
-                .font(.title2)
-                .fontWeight(.bold)
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Docker \(title): \(value)")
     }
 }

@@ -90,29 +90,29 @@ pub fn get_docker_usage() -> DockerUsage {
         return usage;
     }
 
+    let df = docker_df();
     let mut usage = DockerUsage {
         installed: true,
         running: true,
-        images: get_image_info(),
-        containers: get_container_info(),
-        volumes: get_volume_info(),
-        build_cache: get_build_cache_info(),
+        images: get_image_info(&df),
+        containers: get_container_info(&df),
+        volumes: get_volume_info(&df),
+        build_cache: get_build_cache_info(&df),
         total_size: 0,
         reclaimable: 0,
     };
 
     usage.total_size =
         usage.images.size + usage.containers.size + usage.volumes.size + usage.build_cache.size;
-    usage.reclaimable = usage.images.reclaimable
-        + usage.containers.reclaimable
-        + usage.volumes.reclaimable
-        + usage.build_cache.reclaimable;
+    // Volumes are left out on purpose: they hold data, and a normal prune keeps them.
+    usage.reclaimable =
+        usage.images.reclaimable + usage.containers.reclaimable + usage.build_cache.reclaimable;
 
     usage
 }
 
 /// Get Docker image information
-fn get_image_info() -> DockerCategory {
+fn get_image_info(df: &str) -> DockerCategory {
     let mut cat = DockerCategory::empty("Images");
 
     // List all images
@@ -144,7 +144,7 @@ fn get_image_info() -> DockerCategory {
     }
 
     // Get total image size
-    cat.size = parse_docker_df_size("Images");
+    cat.size = df_size(df, "Images");
 
     // Dangling images are reclaimable
     let dangling_count = crate::common::sys::tool_command("docker")
@@ -167,7 +167,7 @@ fn get_image_info() -> DockerCategory {
 }
 
 /// Get Docker container information
-fn get_container_info() -> DockerCategory {
+fn get_container_info(df: &str) -> DockerCategory {
     let mut cat = DockerCategory::empty("Containers");
 
     let output = crate::common::sys::tool_command("docker")
@@ -198,7 +198,7 @@ fn get_container_info() -> DockerCategory {
         }
     }
 
-    cat.size = parse_docker_df_size("Containers");
+    cat.size = df_size(df, "Containers");
 
     // Stopped containers are reclaimable
     let stopped = cat
@@ -214,7 +214,7 @@ fn get_container_info() -> DockerCategory {
 }
 
 /// Get Docker volume information
-fn get_volume_info() -> DockerCategory {
+fn get_volume_info(df: &str) -> DockerCategory {
     let mut cat = DockerCategory::empty("Volumes");
 
     let output = crate::common::sys::tool_command("docker")
@@ -240,7 +240,7 @@ fn get_volume_info() -> DockerCategory {
         }
     }
 
-    cat.size = parse_docker_df_size("Local Volumes");
+    cat.size = df_size(df, "Local Volumes");
     // Dangling volumes are reclaimable
     let dangling = crate::common::sys::tool_command("docker")
         .args(["volume", "ls", "-f", "dangling=true", "-q"])
@@ -261,41 +261,35 @@ fn get_volume_info() -> DockerCategory {
 }
 
 /// Get Docker build cache information
-fn get_build_cache_info() -> DockerCategory {
+fn get_build_cache_info(df: &str) -> DockerCategory {
     let mut cat = DockerCategory::empty("Build Cache");
-    cat.size = parse_docker_df_size("Build Cache");
-    cat.reclaimable = cat.size; // Build cache is always fully reclaimable
+    cat.size = df_size(df, "Build Cache");
+    cat.reclaimable = cat.size;
     cat
 }
 
-/// Parse size from `docker system df` output for a specific type
-fn parse_docker_df_size(type_name: &str) -> u64 {
-    let output = crate::common::sys::tool_command("docker")
-        .args([
-            "system",
-            "df",
-            "--format",
-            "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}",
-        ])
-        .output();
-
-    if let Ok(out) = output {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                if line.starts_with(type_name) {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.len() >= 2 {
-                        return parse_size_string(parts[1]);
-                    }
-                }
-            }
-        }
-    }
-    0
+/// Raw `docker system df` output (slow, so it's fetched once).
+fn docker_df() -> String {
+    run_docker_command(&[
+        "system",
+        "df",
+        "--format",
+        "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}",
+    ])
+    .unwrap_or_default()
 }
 
-/// Parse Docker size strings like "2.5GB", "150MB", "1.2kB"
+/// Size of one row (`Images`, `Containers`…) of `docker system df`.
+fn df_size(df: &str, type_name: &str) -> u64 {
+    df.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(name, _)| *name == type_name)
+        .and_then(|(_, rest)| rest.split('\t').next())
+        .map(parse_size_string)
+        .unwrap_or(0)
+}
+
+/// Parse Docker size strings like "2.5GB", "150MB", "1.2kB" (decimal units)
 fn parse_size_string(s: &str) -> u64 {
     let s = s.trim();
     if s == "0B" || s.is_empty() {
@@ -317,42 +311,32 @@ fn parse_size_string(s: &str) -> u64 {
 
     match unit.as_str() {
         "B" => num as u64,
-        "KB" => (num * 1024.0) as u64,
-        "MB" => (num * 1024.0 * 1024.0) as u64,
-        "GB" => (num * 1024.0 * 1024.0 * 1024.0) as u64,
-        "TB" => (num * 1024.0 * 1024.0 * 1024.0 * 1024.0) as u64,
+        "KB" => (num * 1e3) as u64,
+        "MB" => (num * 1e6) as u64,
+        "GB" => (num * 1e9) as u64,
+        "TB" => (num * 1e12) as u64,
         _ => num as u64,
     }
 }
 
 /// Result of a Docker prune operation
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct DockerPruneReport {
     pub images_removed: usize,
     pub containers_removed: usize,
     pub volumes_removed: usize,
     pub build_cache_cleared: bool,
-    pub space_freed: String,
+    pub bytes_freed: u64,
     pub errors: Vec<String>,
 }
 
-/// Execute docker system prune (dangling only)
-pub fn prune_dangling(dry_run: bool) -> Result<DockerPruneReport> {
+/// Remove stopped containers, dangling images and dangling build cache.
+///
+/// Unused volumes are removed only when `include_volumes` is set: they can hold
+/// databases, and older Docker versions prune *named* volumes too.
+pub fn prune(include_volumes: bool) -> Result<DockerPruneReport> {
     if !is_docker_running() {
         anyhow::bail!("Docker is not running");
-    }
-
-    if dry_run {
-        // Just show what would be pruned
-        let usage = get_docker_usage();
-        return Ok(DockerPruneReport {
-            images_removed: 0,
-            containers_removed: 0,
-            volumes_removed: 0,
-            build_cache_cleared: false,
-            space_freed: crate::common::format::format_size(usage.reclaimable),
-            errors: Vec::new(),
-        });
     }
 
     let mut report = DockerPruneReport {
@@ -360,54 +344,60 @@ pub fn prune_dangling(dry_run: bool) -> Result<DockerPruneReport> {
         containers_removed: 0,
         volumes_removed: 0,
         build_cache_cleared: false,
-        space_freed: String::new(),
+        bytes_freed: 0,
         errors: Vec::new(),
     };
 
-    // Prune stopped containers
     match run_docker_command(&["container", "prune", "-f"]) {
-        Ok(output) => {
-            report.containers_removed = output
-                .lines()
-                .filter(|l| l.len() == 64 || l.len() == 12) // container IDs
-                .count();
+        Ok(out) => {
+            report.containers_removed = listed_items(&out);
+            report.bytes_freed += reclaimed_bytes(&out);
         }
         Err(e) => report.errors.push(format!("Container prune: {}", e)),
     }
-
-    // Prune dangling images
     match run_docker_command(&["image", "prune", "-f"]) {
-        Ok(output) => {
-            report.images_removed = output
-                .lines()
-                .filter(|l| l.starts_with("deleted:") || l.starts_with("untagged:"))
-                .count();
+        Ok(out) => {
+            report.images_removed = out.lines().filter(|l| l.starts_with("deleted:")).count();
+            report.bytes_freed += reclaimed_bytes(&out);
         }
         Err(e) => report.errors.push(format!("Image prune: {}", e)),
     }
-
-    // Prune dangling volumes
-    match run_docker_command(&["volume", "prune", "-f"]) {
-        Ok(output) => {
-            report.volumes_removed = output
-                .lines()
-                .filter(|l| !l.is_empty() && !l.starts_with("Total") && !l.starts_with("Deleted"))
-                .count();
+    if include_volumes {
+        match run_docker_command(&["volume", "prune", "-f"]) {
+            Ok(out) => {
+                report.volumes_removed = listed_items(&out);
+                report.bytes_freed += reclaimed_bytes(&out);
+            }
+            Err(e) => report.errors.push(format!("Volume prune: {}", e)),
         }
-        Err(e) => report.errors.push(format!("Volume prune: {}", e)),
     }
-
-    // Prune build cache
     match run_docker_command(&["builder", "prune", "-f"]) {
-        Ok(_) => report.build_cache_cleared = true,
+        Ok(out) => {
+            report.build_cache_cleared = true;
+            report.bytes_freed += reclaimed_bytes(&out);
+        }
         Err(e) => report.errors.push(format!("Builder prune: {}", e)),
     }
 
-    // Get total reclaimed from final output
-    let _after = get_docker_usage();
-    report.space_freed = "completed".to_string();
-
     Ok(report)
+}
+
+/// Items listed one per line between the `Deleted …:` heading and the total.
+fn listed_items(output: &str) -> usize {
+    output
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("Total") && !l.starts_with("Deleted"))
+        .count()
+}
+
+/// The amount on the `Total reclaimed space: 1.2GB` (or `Total:`) line.
+fn reclaimed_bytes(output: &str) -> u64 {
+    output
+        .lines()
+        .filter(|l| l.starts_with("Total"))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(_, size)| parse_size_string(size))
+        .sum()
 }
 
 /// Run a docker command and return stdout
@@ -433,14 +423,24 @@ mod tests {
     fn test_parse_size_string() {
         assert_eq!(parse_size_string("0B"), 0);
         assert_eq!(parse_size_string("100B"), 100);
-        assert_eq!(parse_size_string("1KB"), 1024);
-        assert_eq!(parse_size_string("1MB"), 1048576);
-        assert_eq!(
-            parse_size_string("1.5GB"),
-            (1.5 * 1024.0 * 1024.0 * 1024.0) as u64
-        );
-        assert_eq!(parse_size_string("2.5MB"), (2.5 * 1024.0 * 1024.0) as u64);
+        assert_eq!(parse_size_string("1kB"), 1000);
+        assert_eq!(parse_size_string("1MB"), 1_000_000);
+        assert_eq!(parse_size_string("1.5GB"), 1_500_000_000);
+        assert_eq!(parse_size_string("2.5MB"), 2_500_000);
         assert_eq!(parse_size_string(""), 0);
+    }
+
+    #[test]
+    fn parses_df_and_prune_output() {
+        let df = "Images\t2.5GB\t1GB (40%)\nLocal Volumes\t10MB\t0B (0%)\nBuild Cache\t0B\t0B\n";
+        assert_eq!(df_size(df, "Images"), 2_500_000_000);
+        assert_eq!(df_size(df, "Local Volumes"), 10_000_000);
+        assert_eq!(df_size(df, "Containers"), 0);
+
+        let out = "Deleted Containers:\nabc123\ndef456\n\nTotal reclaimed space: 1.5MB\n";
+        assert_eq!(listed_items(out), 2);
+        assert_eq!(reclaimed_bytes(out), 1_500_000);
+        assert_eq!(reclaimed_bytes("Total:\t3kB\n"), 3_000);
     }
 
     #[test]

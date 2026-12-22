@@ -95,9 +95,8 @@ mod imp {
                 .map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
         };
         let read_u64 = |off: usize| -> Option<u64> {
-            buf.get(off..off + 8).map(|b| {
-                u64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
-            })
+            buf.get(off..off + 8)
+                .map(|b| u64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
         };
 
         let total_len = read_u32(0)? as usize;

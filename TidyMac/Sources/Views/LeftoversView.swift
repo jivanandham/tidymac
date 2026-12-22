@@ -6,94 +6,81 @@ struct LeftoversView: View {
     @State private var selected: Set<String> = []
     @State private var confirm = false
 
-    private var selectedPaths: [String] {
-        viewModel.orphans.filter { selected.contains($0.bundleId) }.flatMap { $0.files.map { $0.path } }
+    private var selectedGroups: [OrphanGroupInfo] {
+        (viewModel.orphans.value ?? []).filter { selected.contains($0.id) }
     }
 
     private var selectedSize: UInt64 {
-        viewModel.orphans.filter { selected.contains($0.bundleId) }.reduce(0) { $0 + $1.totalSize }
+        selectedGroups.reduce(UInt64(0)) { $0 + $1.totalSize }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Leftovers").font(.largeTitle).fontWeight(.bold)
-                    Text("Data left behind by apps that are no longer installed")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    viewModel.loadOrphans()
-                } label: {
-                    Label("Scan", systemImage: "arrow.clockwise")
-                }
-                .disabled(viewModel.isLoadingOrphans)
-                Button {
-                    confirm = true
-                } label: {
-                    Label("Remove Selected (\(ByteCountFormatter.string(fromByteCount: Int64(selectedSize), countStyle: .file)))", systemImage: "trash")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(TidyTheme.amber)
-                .disabled(selected.isEmpty || viewModel.isLoadingOrphans)
+            PageHeader(title: "Leftovers", subtitle: "Data of apps that are no longer installed") {
+                RefreshButton(isLoading: viewModel.orphans.isLoading, label: "Look again") { viewModel.loadOrphans() }
             }
-            .padding()
-
-            Text("Only items untouched for 30+ days, whose bundle identifier matches no installed app and no app from the same vendor, are listed. Review before removing — everything goes to the undo area first.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-
             Divider()
-
-            if viewModel.isLoadingOrphans {
-                Spacer()
-                ProgressView("Looking for leftovers…")
-                Spacer()
-            } else if viewModel.orphans.isEmpty {
-                Spacer()
-                ContentUnavailableView("No leftovers found", systemImage: "sparkles",
-                                       description: Text("Click Scan to check again."))
-                Spacer()
-            } else {
-                List(viewModel.orphans) { group in
-                    DisclosureGroup {
-                        ForEach(group.files) { f in AssociatedFileRow(file: f) }
-                    } label: {
-                        HStack {
-                            Toggle("", isOn: Binding(
-                                get: { selected.contains(group.bundleId) },
-                                set: { on in if on { selected.insert(group.bundleId) } else { selected.remove(group.bundleId) } }
-                            ))
-                            .labelsHidden()
-                            Text(group.bundleId).font(.body.monospaced())
-                            Spacer()
-                            Text("\(group.files.count) items").font(.caption).foregroundStyle(.secondary)
-                            Text(group.totalSizeFormatted).fontWeight(.semibold)
-                        }
-                    }
+            LoadableContent(state: viewModel.orphans, loading: "Looking for leftovers…", retry: viewModel.loadOrphans) { groups in
+                if groups.isEmpty {
+                    EmptyState(title: "No leftovers", icon: "checkmark.seal",
+                               message: "Every app folder belongs to an installed app, or was used in the last 30 days.")
+                } else {
+                    list(groups)
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
             }
         }
-        .onAppear {
-            if viewModel.orphans.isEmpty && !viewModel.isLoadingOrphans {
-                viewModel.loadOrphans()
-            }
-        }
-        .alert("Remove leftovers of \(selected.count) apps?", isPresented: $confirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Move to Undo Area") {
-                viewModel.cleanOrphans(paths: selectedPaths)
+        .onAppear { if viewModel.orphans.isIdle { viewModel.loadOrphans() } }
+        .confirmationDialog("Remove the leftovers of \(counted(selectedGroups.count, "app"))?", isPresented: $confirm) {
+            Button("Move to undo area") {
+                viewModel.cleanOrphans(paths: selectedGroups.flatMap { $0.files.map { $0.path } })
                 selected = []
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
-            Text("They can be restored from History for 7 days.")
+            Text("You can put them back from History for \(viewModel.undoWindow).")
         }
-        .sheet(isPresented: $viewModel.showActionResult) {
-            CleanResultSheet(result: viewModel.lastActionResult)
+    }
+
+    private func list(_ groups: [OrphanGroupInfo]) -> some View {
+        VStack(spacing: 0) {
+            NoticeBar(.info, "Listed when untouched for 30 days and no installed app has the same identifier or maker. Reinstalling an app later starts it fresh.")
+            List(groups) { group in
+                DisclosureGroup {
+                    ForEach(group.files) { AssociatedFileRow(file: $0) }
+                } label: {
+                    HStack(spacing: 10) {
+                        SelectionBox(id: group.id, name: group.displayName, selection: $selected)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(group.displayName).fontWeight(.medium)
+                            Text(group.bundleId).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(group.totalSizeFormatted).monospacedDigit()
+                            Text(counted(group.files.count, "item")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+            .listStyle(.inset)
+            ActionBar(summary: selectedGroups.isEmpty ? "Nothing selected" : "\(formatBytes(selectedSize)) selected",
+                      detail: "\(selectedGroups.count) of \(counted(groups.count, "app"))") {
+                Button(selectedGroups.count == groups.count ? "Select none" : "Select all") {
+                    selected = selectedGroups.count == groups.count ? [] : Set(groups.map { $0.id })
+                }
+                Button("Remove selected…") { confirm = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedGroups.isEmpty || viewModel.activity != nil)
+            }
         }
+    }
+}
+
+extension OrphanGroupInfo {
+    /// `com.vendor.SomeApp` → "SomeApp"
+    var displayName: String {
+        let last = bundleId.split(separator: ".").last.map(String.init) ?? bundleId
+        return last.prefix(1).uppercased() + last.dropFirst()
     }
 }

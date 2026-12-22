@@ -14,7 +14,10 @@ pub struct CrossVolume;
 
 impl std::fmt::Display for CrossVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "on a different volume than the staging area — use permanent delete")
+        write!(
+            f,
+            "on a different volume than the staging area — use permanent delete"
+        )
     }
 }
 
@@ -42,8 +45,10 @@ pub fn stage_single_path(original: &Path, staged: &Path) -> Result<()> {
     match std::fs::rename(original, staged) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(EXDEV) => Err(CrossVolume.into()),
-        Err(e) => Err(anyhow::Error::new(e)
-            .context(format!("Failed to move '{}' to staging", original.display()))),
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "Failed to move '{}' to staging",
+            original.display()
+        ))),
     }
 }
 
@@ -90,7 +95,9 @@ pub fn remove_tree(path: &Path) -> Result<()> {
             make_owner_writable(path);
             attempt(path).with_context(|| format!("Failed to remove {}", path.display()))
         }
-        Err(e) => Err(anyhow::Error::new(e).context(format!("Failed to remove {}", path.display()))),
+        Err(e) => {
+            Err(anyhow::Error::new(e).context(format!("Failed to remove {}", path.display())))
+        }
     }
 }
 
@@ -129,6 +136,7 @@ pub fn restore_session(session_id: &str, show_progress: bool) -> Result<RestoreR
     let mut restored_count = 0usize;
     let mut restored_bytes = 0u64;
     let mut errors = Vec::new();
+    let mut restored_paths = std::collections::HashSet::new();
 
     for item in &restorable_items {
         let staged_path = item.staged_path.as_ref().unwrap();
@@ -158,6 +166,7 @@ pub fn restore_session(session_id: &str, show_progress: bool) -> Result<RestoreR
             Ok(()) => {
                 restored_count += 1;
                 restored_bytes += item.size_bytes;
+                restored_paths.insert(original_path.clone());
             }
             Err(e) => {
                 errors.push(format!(
@@ -177,7 +186,26 @@ pub fn restore_session(session_id: &str, show_progress: bool) -> Result<RestoreR
         pb.finish_and_clear();
     }
 
-    manifest.mark_restored()?;
+    // Items that could not be put back (say, because a new file took their place)
+    // are still staged. Keep the session open so the user can fix the cause and
+    // undo again; it only counts as restored once nothing is left in it.
+    for item in &mut manifest.items {
+        if restored_paths.contains(&item.original_path) {
+            item.staged_path = None;
+        }
+    }
+    let remaining = manifest
+        .items
+        .iter()
+        .filter(|i| i.success)
+        .filter_map(|i| i.staged_path.as_ref())
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .count();
+    if remaining == 0 {
+        manifest.mark_restored()?;
+    } else {
+        manifest.save()?;
+    }
 
     let files_dir = manifest.staging_files_dir();
     let _ = cleanup_empty_dirs(&files_dir);
@@ -186,6 +214,7 @@ pub fn restore_session(session_id: &str, show_progress: bool) -> Result<RestoreR
         session_id: session_id.to_string(),
         restored_count,
         restored_bytes,
+        remaining,
         errors,
     })
 }
@@ -236,5 +265,7 @@ pub struct RestoreReport {
     pub session_id: String,
     pub restored_count: usize,
     pub restored_bytes: u64,
+    /// Items still in the undo area because they could not be restored.
+    pub remaining: usize,
     pub errors: Vec<String>,
 }

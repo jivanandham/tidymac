@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::common::cancel::Operation;
 use crate::scanner::walker::{self, LinkTracker};
 
 /// One node of the disk map.
@@ -43,12 +44,20 @@ impl Default for TreeOptions {
 
 /// Build a size tree rooted at `root`. Never crosses onto another volume.
 pub fn build_tree(root: &Path, opts: TreeOptions) -> TreeNode {
-    let links = LinkTracker::default();
-    let dev = std::fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
+    let links = LinkTracker::cancellable(Operation::DiskMap);
+    let dev = std::fs::symlink_metadata(root)
+        .map(|m| m.dev())
+        .unwrap_or(0);
     node_for(root, 0, &opts, &links, dev)
 }
 
-fn node_for(path: &Path, depth: usize, opts: &TreeOptions, links: &LinkTracker, dev: u64) -> TreeNode {
+fn node_for(
+    path: &Path,
+    depth: usize,
+    opts: &TreeOptions,
+    links: &LinkTracker,
+    dev: u64,
+) -> TreeNode {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -80,11 +89,26 @@ fn node_for(path: &Path, depth: usize, opts: &TreeOptions, links: &LinkTracker, 
                 if s == "/System/Volumes" || s == "/Volumes" || s == "/dev" {
                     return false;
                 }
-                std::fs::symlink_metadata(p).map(|m| m.dev() == dev).unwrap_or(false)
+                std::fs::symlink_metadata(p)
+                    .map(|m| m.dev() == dev)
+                    .unwrap_or(false)
             })
             .collect(),
         Err(_) => Vec::new(),
     };
+
+    if Operation::DiskMap.is_cancelled() {
+        return TreeNode {
+            name,
+            path: path.to_path_buf(),
+            size: 0,
+            reclaimable: 0,
+            files: 0,
+            is_dir: true,
+            is_other: false,
+            children: Vec::new(),
+        };
+    }
 
     let mut children: Vec<TreeNode> = children_paths
         .par_iter()
@@ -138,7 +162,13 @@ pub fn print_tree(node: &TreeNode, depth: usize, max_depth: usize) {
     } else {
         node.name.clone()
     };
-    println!("  {}{:>10}  {}{}", indent, size.cyan(), label, shared.dimmed());
+    println!(
+        "  {}{:>10}  {}{}",
+        indent,
+        size.cyan(),
+        label,
+        shared.dimmed()
+    );
     if depth < max_depth {
         for c in &node.children {
             print_tree(c, depth + 1, max_depth);
@@ -154,7 +184,11 @@ mod tests {
     fn tree_sums_children_and_groups_small_items() {
         let dir = tempfile::TempDir::new().unwrap();
         for i in 0..5 {
-            std::fs::write(dir.path().join(format!("f{}", i)), vec![0u8; 4096 * (i + 1)]).unwrap();
+            std::fs::write(
+                dir.path().join(format!("f{}", i)),
+                vec![0u8; 4096 * (i + 1)],
+            )
+            .unwrap();
         }
         let tree = build_tree(
             dir.path(),

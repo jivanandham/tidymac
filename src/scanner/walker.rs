@@ -12,14 +12,13 @@ use rayon::prelude::*;
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
 
 use super::targets::{FileEntry, ScanItem, ScanTarget};
+use crate::common::cancel::{CancelToken, Operation};
 use crate::common::{apfs, permissions};
-use crate::ffi::CANCEL_FLAG;
 
 /// Aggregate statistics for a file or directory tree.
 #[derive(Debug, Clone, Copy, Default)]
@@ -45,23 +44,43 @@ impl DirStats {
     }
 }
 
-/// Tracks multiply-linked files so each inode is counted once per scan.
+/// Tracks multiply-linked files so each inode is counted once per scan, and
+/// carries the operation (if any) whose cancellation stops the walk.
 #[derive(Debug, Default)]
-pub struct LinkTracker(Mutex<HashSet<(u64, u64)>>);
+pub struct LinkTracker {
+    seen: Mutex<HashSet<(u64, u64)>>,
+    cancel: CancelToken,
+}
 
 impl LinkTracker {
+    /// A tracker for a walk that `op` can cancel. `default()` can't be cancelled.
+    pub fn cancellable(op: Operation) -> Self {
+        Self {
+            seen: Mutex::default(),
+            cancel: CancelToken::of(op),
+        }
+    }
+
     /// Returns true the first time this (device, inode) pair is seen.
     pub fn first_sighting(&self, dev: u64, ino: u64) -> bool {
-        self.0.lock().map(|mut s| s.insert((dev, ino))).unwrap_or(true)
+        self.seen
+            .lock()
+            .map(|mut s| s.insert((dev, ino)))
+            .unwrap_or(true)
     }
 }
 
 /// Has the user asked to cancel the current scan?
 pub fn cancelled() -> bool {
-    CANCEL_FLAG.load(Ordering::Relaxed)
+    Operation::Scan.is_cancelled()
 }
 
-fn file_sizes(path: &Path, md: &std::fs::Metadata, links: &LinkTracker, clone_aware: bool) -> (u64, u64) {
+fn file_sizes(
+    path: &Path,
+    md: &std::fs::Metadata,
+    links: &LinkTracker,
+    clone_aware: bool,
+) -> (u64, u64) {
     if md.nlink() > 1 && !links.first_sighting(md.dev(), md.ino()) {
         return (0, 0);
     }
@@ -100,7 +119,7 @@ pub fn dir_stats_with(path: &Path, links: &LinkTracker, clone_aware: bool) -> Di
         .into_iter()
         .filter_map(|e| e.ok())
     {
-        if cancelled() {
+        if links.cancel.is_cancelled() {
             break;
         }
         let emd = match entry.metadata() {
@@ -186,7 +205,10 @@ impl WalkContext {
     }
 
     fn is_excluded(&self, path: &Path) -> bool {
-        self.config.as_ref().map(|c| c.is_excluded(path)).unwrap_or(false)
+        self.config
+            .as_ref()
+            .map(|c| c.is_excluded(path))
+            .unwrap_or(false)
     }
 }
 
@@ -221,8 +243,13 @@ pub fn walk_target_with(target: &ScanTarget, ctx: &WalkContext) -> ScanItem {
         ..Default::default()
     };
 
-    let own_roots: Vec<String> = roots.iter().map(|r| r.to_string_lossy().to_lowercase()).collect();
-    let min_age = target.min_age_days.map(|d| Duration::from_secs(d as u64 * 86_400));
+    let own_roots: Vec<String> = roots
+        .iter()
+        .map(|r| r.to_string_lossy().to_lowercase())
+        .collect();
+    let min_age = target
+        .min_age_days
+        .map(|d| Duration::from_secs(d as u64 * 86_400));
     let now = SystemTime::now();
     let mut collected: Vec<(FileEntry, u64, usize)> = Vec::new();
 
@@ -278,7 +305,7 @@ pub fn walk_target_with(target: &ScanTarget, ctx: &WalkContext) -> ScanItem {
                             .extension()
                             .map(|e| e.to_string_lossy().to_lowercase())
                             .unwrap_or_default();
-                        if !target.extensions.iter().any(|x| *x == ext) {
+                        if !target.extensions.contains(&ext) {
                             return None;
                         }
                     }
@@ -367,7 +394,7 @@ fn older_than(t: Option<SystemTime>, threshold: Duration) -> bool {
 /// install markers inside `node_modules`, not from the folder's own mtime.
 pub fn find_node_modules(search_roots: &[PathBuf], stale_days: u32) -> Vec<FileEntry> {
     let threshold = Duration::from_secs(stale_days as u64 * 86_400);
-    let links = LinkTracker::default();
+    let links = LinkTracker::cancellable(Operation::Scan);
 
     let mut found: Vec<PathBuf> = Vec::new();
     for root in search_roots {
@@ -436,7 +463,7 @@ pub fn find_node_modules(search_roots: &[PathBuf], stale_days: u32) -> Vec<FileE
 /// project hasn't been touched in `stale_days`.
 pub fn find_venvs(search_roots: &[PathBuf], stale_days: u32) -> Vec<FileEntry> {
     let threshold = Duration::from_secs(stale_days as u64 * 86_400);
-    let links = LinkTracker::default();
+    let links = LinkTracker::cancellable(Operation::Scan);
     let venv_names = [".venv", "venv", ".env", "env"];
 
     let mut found: Vec<PathBuf> = Vec::new();
@@ -552,7 +579,9 @@ mod tests {
         let paths = vec!["~/Desktop".to_string()];
         let expanded = expand_paths(&paths);
         assert!(!expanded.is_empty());
-        assert!(expanded.iter().any(|p| p.to_string_lossy().contains("Desktop")));
+        assert!(expanded
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Desktop")));
     }
 
     #[test]
@@ -613,7 +642,7 @@ mod tests {
         std::fs::create_dir_all(nm.join("left-pad/node_modules/inner")).unwrap();
 
         // stale_days = 0 → everything counts as stale
-        let found = find_node_modules(&[root.clone()], 0);
+        let found = find_node_modules(std::slice::from_ref(&root), 0);
         assert_eq!(found.len(), 1, "found: {:?}", found);
         assert_eq!(found[0].path, nm);
 

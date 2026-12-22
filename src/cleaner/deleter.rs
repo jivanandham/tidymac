@@ -23,20 +23,15 @@ use crate::common::safety::{self, DeletePolicy, ValidationResult};
 use crate::scanner::targets::ToolAction;
 
 /// Clean mode determines how files are removed
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum CleanMode {
     /// Show what would be done without doing it
+    #[default]
     DryRun,
     /// Move to staging area for recovery (default)
     SoftDelete,
     /// Permanent removal — no undo
     HardDelete,
-}
-
-impl Default for CleanMode {
-    fn default() -> Self {
-        CleanMode::DryRun
-    }
 }
 
 impl std::fmt::Display for CleanMode {
@@ -129,7 +124,11 @@ fn vet(req: &DeleteRequest, running: Option<&RunningApps>) -> std::result::Resul
 }
 
 /// Remove `requests` (and run `tools`) according to `opts`.
-pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &DeleteOptions) -> Result<CleanReport> {
+pub fn execute(
+    requests: Vec<DeleteRequest>,
+    tools: Vec<ToolAction>,
+    opts: &DeleteOptions,
+) -> Result<CleanReport> {
     let running = if opts.skip_in_use {
         Some(RunningApps::snapshot())
     } else {
@@ -153,11 +152,13 @@ pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &Dele
         }
     }
     // Shortest paths first so nested duplicates can be dropped.
-    accepted.sort_by(|a, b| a.0.as_os_str().len().cmp(&b.0.as_os_str().len()));
+    accepted.sort_by_key(|a| a.0.as_os_str().len());
     let mut kept: Vec<(PathBuf, DeleteRequest)> = Vec::new();
+    let mut kept_paths: std::collections::HashSet<PathBuf> = Default::default();
     for (norm, req) in accepted {
-        let nested = kept.iter().any(|(k, _)| norm == *k || norm.starts_with(k));
-        if !nested {
+        // `ancestors` includes the path itself, so exact repeats are dropped too.
+        if !norm.ancestors().any(|a| kept_paths.contains(a)) {
+            kept_paths.insert(norm.clone());
             kept.push((norm, req));
         }
     }
@@ -179,7 +180,10 @@ pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &Dele
         report.files_removed = kept.len();
         report.bytes_freed = total_bytes;
         report.removed_paths = kept.into_iter().map(|(p, _)| p).collect();
-        report.tool_actions = tools.iter().map(|t| format!("would run: {}", t.command_line())).collect();
+        report.tool_actions = tools
+            .iter()
+            .map(|t| format!("would run: {}", t.command_line()))
+            .collect();
         return Ok(report);
     }
 
@@ -193,7 +197,9 @@ pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &Dele
     );
     manifest.complete = false;
     if soft && !kept.is_empty() {
-        manifest.save().context("Failed to create session manifest")?;
+        manifest
+            .save()
+            .context("Failed to create session manifest")?;
     }
 
     let pb = if opts.show_progress && !kept.is_empty() {
@@ -224,38 +230,42 @@ pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &Dele
         let norm = match vet(req, running.as_ref()) {
             Ok(n) => n,
             Err(reason) => {
-                report.skipped.push(SkippedEntry { path: req.path.clone(), reason });
+                report.skipped.push(SkippedEntry {
+                    path: req.path.clone(),
+                    reason,
+                });
                 if let Some(ref pb) = pb {
                     pb.inc(1);
                 }
                 continue;
             }
         };
-        let is_dir = std::fs::symlink_metadata(&norm).map(|m| m.is_dir()).unwrap_or(false);
+        let is_dir = std::fs::symlink_metadata(&norm)
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
 
-        let (staged_path, result) = if soft {
-            let staged = staging::staged_path_for(&files_dir, index + 1, &norm);
-            let r = staging::stage_single_path(&norm, &staged);
-            (Some(staged), r)
-        } else {
-            (None, staging::remove_tree(&norm))
+        let staged_path = soft.then(|| staging::staged_path_for(&files_dir, index + 1, &norm));
+        let item = ManifestItem {
+            original_path: norm.clone(),
+            staged_path: staged_path.clone(),
+            size_bytes: req.size_bytes,
+            category: req.category.clone(),
+            safety: req.safety.clone(),
+            is_dir,
+            success: true,
+            error: None,
+        };
+        let result = match &staged_path {
+            // Journal first: if we crash right after the move, undo still knows
+            // where the item came from. No journal, no move.
+            Some(staged) => manifest
+                .journal_append(&item)
+                .and_then(|_| staging::stage_single_path(&norm, staged)),
+            None => staging::remove_tree(&norm),
         };
 
         match result {
             Ok(()) => {
-                let item = ManifestItem {
-                    original_path: norm.clone(),
-                    staged_path: staged_path.clone(),
-                    size_bytes: req.size_bytes,
-                    category: req.category.clone(),
-                    safety: req.safety.clone(),
-                    is_dir,
-                    success: true,
-                    error: None,
-                };
-                if soft {
-                    let _ = manifest.journal_append(&item);
-                }
                 manifest.add_item(item);
                 report.removed_paths.push(norm.clone());
                 if soft {
@@ -289,7 +299,8 @@ pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &Dele
             }
         }
 
-        if soft && (index + 1) % 50 == 0 {
+        // The journal already protects every item; this only bounds its replay.
+        if soft && (index + 1) % 500 == 0 {
             let _ = manifest.save();
         }
         if let Some(ref pb) = pb {
@@ -326,7 +337,8 @@ pub fn execute(requests: Vec<DeleteRequest>, tools: Vec<ToolAction>, opts: &Dele
         // Nothing was staged: remove the empty session folder.
         let _ = staging::remove_tree(&manifest.staging_session_dir());
     }
-    if manifest.total_files > 0 || !manifest.tool_actions.is_empty() || !manifest.errors.is_empty() {
+    if manifest.total_files > 0 || !manifest.tool_actions.is_empty() || !manifest.errors.is_empty()
+    {
         let _ = manifest.append_log();
     }
 

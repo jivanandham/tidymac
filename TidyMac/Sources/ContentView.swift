@@ -1,15 +1,15 @@
 import SwiftUI
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case dashboard = "Dashboard"
-    case scan = "Scan & Clean"
-    case diskMap = "Disk Map"
-    case apps = "Applications"
+    case dashboard = "Overview"
+    case scan = "Scan & clean"
     case leftovers = "Leftovers"
     case duplicates = "Duplicates"
-    case startup = "Startup Items"
-    case privacy = "Privacy"
     case docker = "Docker"
+    case diskMap = "Disk map"
+    case apps = "Applications"
+    case startup = "Startup items"
+    case privacy = "Privacy"
     case history = "History"
 
     var id: String { rawValue }
@@ -17,31 +17,30 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .dashboard: return "gauge.with.dots.needle.33percent"
-        case .scan: return "magnifyingglass"
-        case .diskMap: return "square.grid.3x3.square"
-        case .apps: return "app.badge"
+        case .scan: return "sparkles"
         case .leftovers: return "puzzlepiece.extension"
         case .duplicates: return "doc.on.doc"
+        case .docker: return "shippingbox"
+        case .diskMap: return "square.grid.3x3.square"
+        case .apps: return "square.stack.3d.up"
         case .startup: return "bolt.circle"
         case .privacy: return "lock.shield"
-        case .docker: return "shippingbox"
         case .history: return "clock.arrow.circlepath"
         }
     }
 
-    var accentColor: Color {
-        switch self {
-        case .dashboard: return TidyTheme.emerald
-        case .scan: return TidyTheme.sapphire
-        case .diskMap: return TidyTheme.teal
-        case .apps: return TidyTheme.lavender
-        case .leftovers: return TidyTheme.amber
-        case .duplicates: return TidyTheme.coral
-        case .startup: return TidyTheme.amber
-        case .privacy: return TidyTheme.teal
-        case .docker: return TidyTheme.coral
-        case .history: return .secondary
-        }
+    /// Sidebar order; also the order of ⌘1…⌘9, ⌘0.
+    static let sections: [(title: String?, items: [SidebarItem])] = [
+        (nil, [.dashboard]),
+        ("Clean up", [.scan, .leftovers, .duplicates, .docker]),
+        ("Explore", [.diskMap, .apps]),
+        ("System", [.startup, .privacy]),
+        ("Undo", [.history]),
+    ]
+
+    var shortcut: KeyEquivalent {
+        let index = SidebarItem.sections.flatMap { $0.items }.firstIndex(of: self) ?? 0
+        return KeyEquivalent(Character("\((index + 1) % 10)"))
     }
 }
 
@@ -50,88 +49,114 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(selection: $viewModel.selectedTab)
+            SidebarView(viewModel: viewModel)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
         } detail: {
-            Group {
-                switch viewModel.selectedTab {
-                case .dashboard:
-                    DashboardView(viewModel: viewModel)
-                case .scan:
-                    ScanView(viewModel: viewModel)
-                case .diskMap:
-                    DiskMapView(viewModel: viewModel)
-                case .apps:
-                    AppsView(viewModel: viewModel)
-                case .leftovers:
-                    LeftoversView(viewModel: viewModel)
-                case .duplicates:
-                    DuplicatesView(viewModel: viewModel)
-                case .startup:
-                    StartupView(viewModel: viewModel)
-                case .privacy:
-                    PrivacyView(viewModel: viewModel)
-                case .docker:
-                    DockerView(viewModel: viewModel)
-                case .history:
-                    HistoryView(viewModel: viewModel)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            page
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .overlay(alignment: .bottom) { activityBanner }
         }
-        .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 250)
-        .onAppear {
-            viewModel.loadDiskUsage()
+        .navigationTitle(viewModel.selectedTab.rawValue)
+        .sheet(item: $viewModel.outcome) { OutcomeSheet(outcome: $0, viewModel: viewModel) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // The user may just have come back from System Settings.
+            viewModel.checkFullDiskAccess()
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        switch viewModel.selectedTab {
+        case .dashboard: DashboardView(viewModel: viewModel)
+        case .scan: ScanView(viewModel: viewModel)
+        case .diskMap: DiskMapView(viewModel: viewModel)
+        case .apps: AppsView(viewModel: viewModel)
+        case .leftovers: LeftoversView(viewModel: viewModel)
+        case .duplicates: DuplicatesView(viewModel: viewModel)
+        case .startup: StartupView(viewModel: viewModel)
+        case .privacy: PrivacyView(viewModel: viewModel)
+        case .docker: DockerView(viewModel: viewModel)
+        case .history: HistoryView(viewModel: viewModel)
+        }
+    }
+
+    @ViewBuilder
+    private var activityBanner: some View {
+        if let activity = viewModel.activity {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(activity)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(radius: 8, y: 2)
+            .padding(.bottom, 64)
+            .accessibilityElement(children: .combine)
         }
     }
 }
 
 struct SidebarView: View {
-    @Binding var selection: SidebarItem
-    @State private var hoveredItem: SidebarItem?
+    @ObservedObject var viewModel: AppViewModel
+    private let version = TidyMacBridge.shared.version()
+
+    /// A list may deselect; a page is always shown.
+    private var selection: Binding<SidebarItem?> {
+        Binding(
+            get: { viewModel.selectedTab },
+            set: { if let item = $0 { viewModel.selectedTab = item } }
+        )
+    }
 
     var body: some View {
-        List(SidebarItem.allCases, id: \.self, selection: $selection) { item in
-            Button {
-                selection = item
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: item.icon)
-                        .foregroundStyle(selection == item ? item.accentColor : .secondary)
-                        .frame(width: 22)
-                        .font(.system(size: 14))
-                    Text(item.rawValue)
-                        .font(.system(size: 13))
-                    Spacer()
-                    if selection == item {
-                        Circle()
-                            .fill(item.accentColor)
-                            .frame(width: 6, height: 6)
-                    }
+        List(selection: selection) {
+            ForEach(Array(SidebarItem.sections.enumerated()), id: \.offset) { _, section in
+                if let title = section.title {
+                    Section(title) { rows(section.items) }
+                } else {
+                    rows(section.items)
                 }
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .tag(item)
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 4) {
-                Divider()
-                HStack {
-                    Image(systemName: "leaf.fill")
-                        .foregroundStyle(TidyTheme.emerald)
-                    Text("TidyMac")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("v\(TidyMacBridge.shared.version())")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+            HStack(spacing: 6) {
+                Image(systemName: "leaf.fill").foregroundStyle(TidyTheme.emerald).accessibilityHidden(true)
+                Text("TidyMac \(version)")
+                Spacer()
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func rows(_ items: [SidebarItem]) -> some View {
+        ForEach(items) { item in
+            Label(item.rawValue, systemImage: item.icon)
+                .badge(badge(for: item))
+                .tag(item)
+        }
+    }
+
+    private func badge(for item: SidebarItem) -> Text? {
+        switch item {
+        case .scan:
+            guard let scan = viewModel.scan.value, scan.totalReclaimable > 0 else { return nil }
+            return Text(scan.totalReclaimableFormatted)
+        case .leftovers:
+            guard let groups = viewModel.orphans.value, !groups.isEmpty else { return nil }
+            return Text("\(groups.count)")
+        case .startup:
+            let missing = (viewModel.startup.value ?? []).filter { $0.programMissing && $0.enabled }.count
+            return missing > 0 ? Text("\(missing)") : nil
+        case .history:
+            guard let staging = viewModel.staging, staging.totalSize > 0 else { return nil }
+            return Text(formatBytes(staging.totalSize))
+        default:
+            return nil
         }
     }
 }

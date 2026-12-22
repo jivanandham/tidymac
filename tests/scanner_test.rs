@@ -104,8 +104,10 @@ fn test_config_large_file_threshold_bytes() {
 
 #[test]
 fn test_config_is_excluded() {
-    let mut config = Config::default();
-    config.exclude_paths = vec!["node_modules".to_string(), ".git".to_string()];
+    let config = Config {
+        exclude_paths: vec!["node_modules".to_string(), ".git".to_string()],
+        ..Default::default()
+    };
 
     assert!(config.is_excluded(std::path::Path::new(
         "/Users/test/projects/app/node_modules"

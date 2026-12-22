@@ -5,137 +5,118 @@ import Sparkle
 
 @main
 struct TidyMacApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    static let mainWindow = "main"
+
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     /// One model shared by the main window, the menu bar extra and Settings.
     @StateObject private var model = AppViewModel()
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
-    
+
     #if canImport(Sparkle)
-    private let updaterController: SPUStandardUpdaterController
-    
-    init() {
-        updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
-    }
+    private let updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
     #endif
 
     var body: some Scene {
-        WindowGroup {
+        Window("TidyMac", id: Self.mainWindow) {
             ContentView(viewModel: model)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 920, minHeight: 600)
+                .appAccent()
         }
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified(showsTitle: true))
-        .defaultSize(width: 1100, height: 720)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1120, height: 740)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            #if canImport(Sparkle)
             CommandGroup(after: .appInfo) {
-                #if canImport(Sparkle)
-                Button("Check for Updates...") {
-                    updaterController.checkForUpdates(nil)
+                Button("Check for Updates…") { updaterController.checkForUpdates(nil) }
+            }
+            #endif
+            CommandMenu("Go") {
+                ForEach(SidebarItem.sections.flatMap { $0.items }) { item in
+                    Button(item.rawValue) { model.selectedTab = item }
+                        .keyboardShortcut(item.shortcut)
                 }
-                #else
-                Button("Check for Updates...") {
-                    // Fallback if Sparkle not linked
-                }
-                .disabled(true)
-                #endif
+                Divider()
+                Button("Refresh page") { model.refreshCurrentPage() }
+                    .keyboardShortcut("r")
             }
         }
 
         Settings {
-            SettingsView(appViewModel: model)
+            SettingsView(viewModel: model)
+                .appAccent()
         }
 
-        MenuBarExtra(isInserted: $showMenuBarExtra) {
+        MenuBarExtra("TidyMac", systemImage: "leaf", isInserted: $showMenuBarExtra) {
             MenuBarContent(viewModel: model)
-        } label: {
-            Image(systemName: "leaf")
+                .appAccent()
         }
         .menuBarExtraStyle(.window)
     }
 }
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        // Local file logging only — TidyMac makes no network connections.
+        // Local file logging only: TidyMac makes no network connections.
         TidyMacBridge.shared.initObservability(verbose: false)
     }
 
+    /// The menu bar item keeps working without the window.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            for window in sender.windows {
-                window.makeKeyAndOrderFront(self)
-            }
-        }
-        return true
-    }
 }
 
-/// Small popover in the menu bar: free space, last scheduled report, quick actions.
+/// Popover in the menu bar: free space, last scheduled report, quick actions.
 struct MenuBarContent: View {
     @ObservedObject var viewModel: AppViewModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "leaf.fill").foregroundStyle(TidyTheme.emerald)
-                Text("TidyMac").font(.headline)
-                Spacer()
-            }
-            HStack {
-                Text("Available")
-                Spacer()
-                Text(viewModel.freeSpaceFormatted).fontWeight(.semibold)
-            }
-            if let usage = viewModel.diskUsage {
-                ProgressView(value: Double(usage.usedPercentage), total: 100)
+        VStack(alignment: .leading, spacing: 12) {
+            if let volume = viewModel.volume {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(formatBytes(volume.available)) available").font(.headline)
+                    ProgressView(value: volume.usedFraction)
+                        .accessibilityLabel("Disk")
+                        .accessibilityValue("\(volume.usedPercentage)% used")
+                    Text("of \(formatBytes(volume.total))").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if let report = viewModel.schedule?.latestReport {
-                Divider()
-                Text("Last scheduled report (\(report.profile))").font(.caption).foregroundStyle(.secondary)
-                Text("\(ByteCountFormatter.string(fromByteCount: Int64(report.totalReclaimable), countStyle: .file)) could be cleaned")
+                Text("\(formatBytes(report.totalReclaimable)) could be cleaned, says the last scheduled report")
                     .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            Button {
-                viewModel.selectedTab = .scan
-                activateMainWindow()
-                viewModel.runScan()
-            } label: {
-                Label("Scan with \(viewModel.selectedProfile) profile", systemImage: "magnifyingglass")
-            }
-            Button {
-                viewModel.selectedTab = .diskMap
-                activateMainWindow()
-            } label: {
-                Label("Open Disk Map", systemImage: "square.grid.3x3.square")
-            }
-            Button {
-                activateMainWindow()
-            } label: {
-                Label("Open TidyMac", systemImage: "macwindow")
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    show(.scan)
+                    viewModel.runScan()
+                } label: {
+                    Label("Scan now", systemImage: "sparkles")
+                }
+                .disabled(viewModel.scan.isLoading || viewModel.activity != nil)
+                Button { show(.diskMap) } label: { Label("Open disk map", systemImage: "square.grid.3x3.square") }
+                Button { show(nil) } label: { Label("Open TidyMac", systemImage: "macwindow") }
             }
             Divider()
             Button("Quit TidyMac") { NSApp.terminate(nil) }
         }
         .buttonStyle(.plain)
         .padding(14)
-        .frame(width: 260)
+        .frame(width: 260, alignment: .leading)
         .onAppear {
-            viewModel.loadDiskUsage()
+            viewModel.refreshTotals()
             viewModel.loadSchedule()
         }
     }
 
-    private func activateMainWindow() {
+    private func show(_ page: SidebarItem?) {
+        if let page = page { viewModel.selectedTab = page }
         NSApp.activate(ignoringOtherApps: true)
-        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
-            window.makeKeyAndOrderFront(nil)
-        }
+        openWindow(id: TidyMacApp.mainWindow)
     }
 }

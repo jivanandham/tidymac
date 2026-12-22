@@ -26,7 +26,12 @@ pub struct CleanOptions {
 /// - Items rebuilt from the scan cache (no entry list) and review-only items
 ///   (large files) are skipped.
 /// - Tool-backed items run their tool instead.
-pub fn clean(items: &[ScanItem], mode: CleanMode, profile_name: &str, show_progress: bool) -> Result<CleanReport> {
+pub fn clean(
+    items: &[ScanItem],
+    mode: CleanMode,
+    profile_name: &str,
+    show_progress: bool,
+) -> Result<CleanReport> {
     clean_with(
         items,
         mode,
@@ -39,7 +44,12 @@ pub fn clean(items: &[ScanItem], mode: CleanMode, profile_name: &str, show_progr
 }
 
 /// [`clean`] with options.
-pub fn clean_with(items: &[ScanItem], mode: CleanMode, profile_name: &str, opts: &CleanOptions) -> Result<CleanReport> {
+pub fn clean_with(
+    items: &[ScanItem],
+    mode: CleanMode,
+    profile_name: &str,
+    opts: &CleanOptions,
+) -> Result<CleanReport> {
     let (requests, tools, pre_skipped) = requests_for(items, &opts.exclude_paths);
 
     let mut options = DeleteOptions::new(mode, profile_name);
@@ -66,7 +76,10 @@ pub fn requests_for(
         if item.from_cache {
             skipped.push(SkippedEntry {
                 path: item.path.clone(),
-                reason: format!("'{}' came from the scan cache — rescan before cleaning", item.name),
+                reason: format!(
+                    "'{}' came from the scan cache — rescan before cleaning",
+                    item.name
+                ),
             });
             continue;
         }
@@ -148,7 +161,7 @@ pub fn check_staging_health() -> Result<StagingHealth> {
 }
 
 /// Health status of the staging area
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct StagingHealth {
     pub total_size: u64,
     pub session_count: usize,

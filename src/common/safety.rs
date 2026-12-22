@@ -102,18 +102,8 @@ const EXACT_HOME: &[&str] = &[
 
 /// System roots. Prefix-protected.
 const SYSTEM_PREFIXES: &[&str] = &[
-    "/System",
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/etc",
-    "/var",
-    "/private",
-    "/cores",
-    "/opt",
-    "/Library",
-    "/Network",
-    "/dev",
+    "/System", "/usr", "/bin", "/sbin", "/etc", "/var", "/private", "/cores", "/opt", "/Library",
+    "/Network", "/dev",
 ];
 
 /// Lower-case a path for case-insensitive comparison.
@@ -131,7 +121,9 @@ fn inside(child: &str, parent: &str) -> bool {
     if parent == "/" {
         return child.len() > 1 && child.starts_with('/');
     }
-    child.len() > parent.len() && child.starts_with(parent) && child.as_bytes()[parent.len()] == b'/'
+    child.len() > parent.len()
+        && child.starts_with(parent)
+        && child.as_bytes()[parent.len()] == b'/'
 }
 
 /// `child` equals or is inside `parent`.
@@ -179,7 +171,9 @@ pub fn protection_reason(path: &Path, policy: DeletePolicy) -> Option<String> {
     let p = fold(&norm);
 
     // Anything inside a Photos library is never touched directly.
-    if p.split('/').any(|c| c.ends_with(".photoslibrary") || c.ends_with(".photolibrary")) {
+    if p.split('/')
+        .any(|c| c.ends_with(".photoslibrary") || c.ends_with(".photolibrary"))
+    {
         return Some("inside a Photos library".into());
     }
 
@@ -194,7 +188,11 @@ pub fn protection_reason(path: &Path, policy: DeletePolicy) -> Option<String> {
         // /Volumes/<vol>/.Trashes/<uid>/<item…> — the user's trash on an external volume
         let parts: Vec<&str> = rest.split('/').collect();
         let uid = crate::common::sys::current_uid().to_string();
-        if parts.len() >= 4 && parts[1] == ".trashes" && parts[2] == uid && policy == DeletePolicy::Standard {
+        if parts.len() >= 4
+            && parts[1] == ".trashes"
+            && parts[2] == uid
+            && policy == DeletePolicy::Standard
+        {
             return None;
         }
         return Some("on another volume".into());
@@ -209,8 +207,7 @@ pub fn protection_reason(path: &Path, policy: DeletePolicy) -> Option<String> {
         .chain(home_folded().map(|h| format!("{}/applications", h)))
     {
         if at_or_inside(&p, &apps_root) {
-            let direct_child = inside(&p, &apps_root)
-                && !p[apps_root.len() + 1..].contains('/');
+            let direct_child = inside(&p, &apps_root) && !p[apps_root.len() + 1..].contains('/');
             if policy == DeletePolicy::AppBundle && direct_child && p.ends_with(".app") {
                 return None;
             }
@@ -238,7 +235,11 @@ pub fn protection_reason(path: &Path, policy: DeletePolicy) -> Option<String> {
     }
 
     if at_or_inside(&p, &home) {
-        let rel = if p == home { String::new() } else { p[home.len() + 1..].to_string() };
+        let rel = if p == home {
+            String::new()
+        } else {
+            p[home.len() + 1..].to_string()
+        };
 
         for exact in EXACT_HOME {
             if rel == exact.to_lowercase() {
@@ -287,7 +288,8 @@ pub fn protection_reason(path: &Path, policy: DeletePolicy) -> Option<String> {
                 return Some("app data (only removed when you uninstall or pick it)".into());
             }
         }
-        if policy == DeletePolicy::AppData && APP_DATA_HOME.iter().any(|d| rel == d.to_lowercase()) {
+        if policy == DeletePolicy::AppData && APP_DATA_HOME.iter().any(|d| rel == d.to_lowercase())
+        {
             return Some("top-level Library folder".into());
         }
         return None;
@@ -322,7 +324,11 @@ pub fn is_protected(path: &Path) -> bool {
 
 /// Full deletion check. Returns the normalized path on success, or a
 /// human-readable reason the path must be skipped.
-pub fn check_deletable(path: &Path, roots: &[PathBuf], policy: DeletePolicy) -> Result<PathBuf, String> {
+pub fn check_deletable(
+    path: &Path,
+    roots: &[PathBuf],
+    policy: DeletePolicy,
+) -> Result<PathBuf, String> {
     let norm = normalize(path)?;
     if std::fs::symlink_metadata(&norm).is_err() {
         return Err("no longer exists".into());
@@ -384,7 +390,10 @@ pub enum ValidationResult {
 ///
 /// Returns `Err` for hard blocks (too many entries). Returns
 /// `Ok(ValidationResult::Warning)` for soft thresholds the user can acknowledge.
-pub fn validate_clean_operation(file_count: usize, total_bytes: u64) -> Result<ValidationResult, String> {
+pub fn validate_clean_operation(
+    file_count: usize,
+    total_bytes: u64,
+) -> Result<ValidationResult, String> {
     if file_count > MAX_FILES_PER_OPERATION {
         return Err(format!(
             "Operation would affect {} items (limit: {}). Use --force to override.",
@@ -474,10 +483,15 @@ mod tests {
             DeletePolicy::UserFile,
             DeletePolicy::DevArtifact,
         ] {
-            assert!(protection_reason(&h.join("Library/Keychains/login.keychain-db"), policy).is_some());
+            assert!(
+                protection_reason(&h.join("Library/Keychains/login.keychain-db"), policy).is_some()
+            );
             assert!(protection_reason(&h.join("Library/Mobile Documents/x"), policy).is_some());
             assert!(protection_reason(&h.join(".ssh/id_ed25519"), policy).is_some());
-            assert!(protection_reason(&h.join("Pictures/Photos Library.photoslibrary/x"), policy).is_some());
+            assert!(
+                protection_reason(&h.join("Pictures/Photos Library.photoslibrary/x"), policy)
+                    .is_some()
+            );
         }
     }
 
@@ -502,24 +516,48 @@ mod tests {
 
     #[test]
     fn test_app_bundle_policy() {
-        assert!(protection_reason(Path::new("/Applications/Foo.app"), DeletePolicy::AppBundle).is_none());
-        assert!(protection_reason(Path::new("/Applications/Foo.app"), DeletePolicy::Standard).is_some());
-        assert!(protection_reason(Path::new("/Applications/Utilities/Foo.app"), DeletePolicy::AppBundle).is_some());
-        assert!(protection_reason(Path::new("/Applications/Foo.app/Contents"), DeletePolicy::AppBundle).is_some());
+        assert!(
+            protection_reason(Path::new("/Applications/Foo.app"), DeletePolicy::AppBundle)
+                .is_none()
+        );
+        assert!(
+            protection_reason(Path::new("/Applications/Foo.app"), DeletePolicy::Standard).is_some()
+        );
+        assert!(protection_reason(
+            Path::new("/Applications/Utilities/Foo.app"),
+            DeletePolicy::AppBundle
+        )
+        .is_some());
+        assert!(protection_reason(
+            Path::new("/Applications/Foo.app/Contents"),
+            DeletePolicy::AppBundle
+        )
+        .is_some());
     }
 
     #[test]
     fn test_check_deletable_requires_inside_root() {
+        // Exists on every Mac, but not on Linux CI or in a fresh container.
+        std::fs::create_dir_all(home().join("Library/Caches")).unwrap();
         let dir = tempfile::TempDir::new_in(home().join("Library/Caches")).unwrap();
         let root = dir.path().to_path_buf();
         let child = root.join("child");
         std::fs::write(&child, "x").unwrap();
-        assert!(check_deletable(&child, &[root.clone()], DeletePolicy::Standard).is_ok());
+        assert!(
+            check_deletable(&child, std::slice::from_ref(&root), DeletePolicy::Standard).is_ok()
+        );
         // the root itself is never deletable
-        assert!(check_deletable(&root, &[root.clone()], DeletePolicy::Standard).is_err());
+        assert!(
+            check_deletable(&root, std::slice::from_ref(&root), DeletePolicy::Standard).is_err()
+        );
         // not inside the declared root
         let other = tempfile::TempDir::new_in(home().join("Library/Caches")).unwrap();
-        assert!(check_deletable(&child, &[other.path().to_path_buf()], DeletePolicy::Standard).is_err());
+        assert!(check_deletable(
+            &child,
+            &[other.path().to_path_buf()],
+            DeletePolicy::Standard
+        )
+        .is_err());
     }
 
     #[test]

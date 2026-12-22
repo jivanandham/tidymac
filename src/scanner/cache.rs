@@ -7,6 +7,9 @@ use std::time::SystemTime;
 use crate::common::config::Config;
 use crate::scanner::targets::ScanItem;
 
+/// How long cached sizes are shown before a scan measures everything again.
+const MAX_AGE_MINUTES: i64 = 15;
+
 /// Cache entry for a single scan target directory
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
@@ -88,6 +91,13 @@ impl ScanCache {
 
         // Invalidate if profile changed
         if cache.profile != profile {
+            return None;
+        }
+
+        // A folder's mtime only changes when its direct children change, so growth
+        // deeper down goes unnoticed. Don't trust old numbers for that reason.
+        let age = chrono::Utc::now() - cache.timestamp;
+        if age > chrono::Duration::minutes(MAX_AGE_MINUTES) {
             return None;
         }
 

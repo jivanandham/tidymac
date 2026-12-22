@@ -18,10 +18,45 @@ fn setup_logging(verbose: bool) -> Result<()> {
     observability::init(verbose)
 }
 
+/// Whether decorated, human-readable text belongs on stdout.
+fn is_human(cli: &Cli) -> bool {
+    !cli.quiet && matches!(cli.format, OutputFormat::Human)
+}
+
+fn is_json(cli: &Cli) -> bool {
+    matches!(cli.format, OutputFormat::Json)
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+/// `--profile`, else the configured default.
+fn profile_name(cli: &Cli) -> Result<String> {
+    let name = match &cli.profile {
+        Some(p) => p.clone(),
+        None => Config::load()?.default_profile,
+    };
+    Ok(if name == "quick_sweep" {
+        "quick".into()
+    } else {
+        name
+    })
+}
+
+/// A prompt can't be shown when stdout must stay machine-readable.
+fn require_yes(cli: &Cli, yes: bool) -> Result<()> {
+    if is_json(cli) && !yes {
+        anyhow::bail!("--format json can't ask for confirmation; add --yes (or --dry-run)");
+    }
+    Ok(())
+}
+
 /// Ask a yes/no question on the terminal.
 fn confirm(question: &str) -> Result<bool> {
     use std::io::Write;
-    print!("\n  {} {} [y/N] ", "❓", question);
+    print!("\n  ❓ {} [y/N] ", question);
     std::io::stdout().flush()?;
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
@@ -54,7 +89,15 @@ fn main() -> Result<()> {
             ref max_safety,
             dry_run,
             force,
-        } => cmd_clean(&cli, hard, yes, categories.clone(), max_safety.clone(), dry_run, force),
+        } => cmd_clean(
+            &cli,
+            hard,
+            yes,
+            categories.clone(),
+            max_safety.clone(),
+            dry_run,
+            force,
+        ),
 
         Commands::Undo {
             last,
@@ -78,9 +121,15 @@ fn main() -> Result<()> {
             detailed,
             remove,
             yes,
-        } => cmd_dup(&cli, path, perceptual, threshold, min_size, detailed, remove, yes),
+        } => cmd_dup(
+            &cli, path, perceptual, threshold, min_size, detailed, remove, yes,
+        ),
 
-        Commands::Map { ref path, depth, top } => cmd_map(&cli, path.clone(), depth, top),
+        Commands::Map {
+            ref path,
+            depth,
+            top,
+        } => cmd_map(&cli, path.clone(), depth, top),
         Commands::SystemData => cmd_system_data(&cli),
         Commands::Schedule { ref action } => cmd_schedule(&cli, action),
         Commands::Report => cmd_report(&cli),
@@ -95,12 +144,13 @@ fn main() -> Result<()> {
 
         Commands::Docker {
             prune,
+            volumes,
             dry_run,
             yes,
-        } => cmd_docker(&cli, prune, dry_run, yes),
+        } => cmd_docker(&cli, prune, volumes, dry_run, yes),
 
-        Commands::Config { ref action } => cmd_config(action),
-        Commands::Status { diagnostics } => cmd_status(diagnostics),
+        Commands::Config { ref action } => cmd_config(&cli, action),
+        Commands::Status { diagnostics } => cmd_status(&cli, diagnostics),
 
         Commands::Completions { ref shell } => {
             use clap::CommandFactory;
@@ -119,18 +169,15 @@ fn main() -> Result<()> {
 // ─── Scan ─────────────────────────────────────────────────────────────────────
 
 fn cmd_scan(cli: &Cli, detailed: bool, no_cache: bool) -> Result<()> {
-    let profile_name = cli.profile.as_deref().unwrap_or("quick");
-    let profile = Profile::load(profile_name)?;
-    let config = Config::load()?;
-
-    if !cli.quiet {
+    let profile_name = &profile_name(cli)?;
+    let profile = Profile::load_with_config(profile_name)?;
+    if is_human(cli) {
         output::print_profile_info(&profile);
     }
 
     let scan_targets = profile.enabled_targets();
     let show_progress = !cli.quiet && matches!(cli.format, OutputFormat::Human);
 
-    let _ = config;
     let mut results = scanner::run_scan_with_cache(
         &scan_targets,
         show_progress,
@@ -184,14 +231,12 @@ fn cmd_dup(
     if show_progress {
         println!();
         println!(
-            "  {} Scanning for duplicates in: {}",
-            "🔍",
+            "  🔍 Scanning for duplicates in: {}",
             format::format_path(&root).cyan()
         );
         if perceptual {
             println!(
-                "  {} Perceptual image matching enabled (threshold: {:.0}%)",
-                "🖼️",
+                "  🖼️ Perceptual image matching enabled (threshold: {:.0}%)",
                 threshold * 100.0
             );
         }
@@ -287,10 +332,10 @@ fn cmd_clean(
     dry_run: bool,
     force: bool,
 ) -> Result<()> {
-    let profile_name = cli.profile.as_deref().unwrap_or("quick");
-    let profile = Profile::load(profile_name)?;
+    let profile_name = &profile_name(cli)?;
+    let profile = Profile::load_with_config(profile_name)?;
 
-    if !cli.quiet {
+    if is_human(cli) {
         output::print_profile_info(&profile);
         for p in profile.rule_problems() {
             println!("  {} {}", "⚠".yellow(), p);
@@ -299,7 +344,7 @@ fn cmd_clean(
 
     if !hard && !dry_run {
         let health = cleaner::check_staging_health()?;
-        if !cli.quiet {
+        if is_human(cli) {
             output::print_staging_health(&health);
         }
     }
@@ -331,19 +376,25 @@ fn cmd_clean(
             }
         }
         if !safety_allowed(&item.safety, &max_safety) {
-            excluded_by_safety.push(format!("{} ({})", item.name, format::format_size(item.size_bytes)));
+            excluded_by_safety.push(format!(
+                "{} ({})",
+                item.name,
+                format::format_size(item.size_bytes)
+            ));
             return false;
         }
         true
     });
     results.recalculate();
 
+    if results.items.is_empty() && is_json(cli) {
+        return print_json(&output::clean_report_value(&cleaner::CleanReport::default()));
+    }
     if results.items.is_empty() {
-        println!("  {} Nothing to clean!", "✨");
+        println!("  ✨ Nothing to clean!");
         if !excluded_by_safety.is_empty() {
             println!(
-                "  {} {} item(s) need review: rerun with {}",
-                "💡",
+                "  💡 {} item(s) need review: rerun with {}",
                 excluded_by_safety.len(),
                 "--max-safety caution".cyan()
             );
@@ -355,8 +406,7 @@ fn cmd_clean(
         output::print_scan_results(&results, false);
         if !excluded_by_safety.is_empty() {
             println!(
-                "  {} Not included (review recommended): {}. Use {} to include them.",
-                "ℹ️",
+                "  ℹ️ Not included (review recommended): {}. Use {} to include them.",
                 excluded_by_safety.join(", "),
                 "--max-safety caution".cyan()
             );
@@ -375,12 +425,19 @@ fn cmd_clean(
     let tool_items: Vec<String> = results
         .items
         .iter()
-        .filter_map(|i| i.tool_action.as_ref().map(|t| format!("{} ({})", i.name, t.command_line())))
+        .filter_map(|i| {
+            i.tool_action
+                .as_ref()
+                .map(|t| format!("{} ({})", i.name, t.command_line()))
+        })
         .collect();
 
+    if mode != CleanMode::DryRun {
+        require_yes(cli, yes)?;
+    }
     if mode != CleanMode::DryRun && !yes {
         if !tool_items.is_empty() {
-            println!("  {} These run a tool and can't be undone:", "🛠");
+            println!("  🛠 These run a tool and can't be undone:");
             for t in &tool_items {
                 println!("    {} {}", "•".dimmed(), t);
             }
@@ -418,7 +475,10 @@ fn cmd_clean(
     match cli.format {
         OutputFormat::Human => output::print_clean_report(&report),
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(&output::clean_report_value(&report))?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&output::clean_report_value(&report))?
+            );
         }
         OutputFormat::Quiet => {
             println!(
@@ -454,9 +514,9 @@ fn cmd_privacy(cli: &Cli, action: &tidymac::cli::args::PrivacyAction) -> Result<
                 (scan_browsers, scan_cookies)
             };
 
-            if !cli.quiet {
+            if is_human(cli) {
                 println!();
-                println!("  {} Running privacy audit...", "🔒");
+                println!("  🔒 Running privacy audit...");
                 println!();
             }
 
@@ -502,7 +562,9 @@ fn cmd_privacy(cli: &Cli, action: &tidymac::cli::args::PrivacyAction) -> Result<
             hard,
         } => {
             let report = tidymac::privacy::run_privacy_audit(true, true);
-            output::print_privacy_report(&report);
+            if is_human(cli) {
+                output::print_privacy_report(&report);
+            }
 
             let mode = if *dry_run {
                 CleanMode::DryRun
@@ -518,6 +580,9 @@ fn cmd_privacy(cli: &Cli, action: &tidymac::cli::args::PrivacyAction) -> Result<
                 app_cookies: *app_cookies,
             };
 
+            if mode != CleanMode::DryRun {
+                require_yes(cli, *yes)?;
+            }
             if mode != CleanMode::DryRun && !yes {
                 let mut what = vec!["browser caches"];
                 if *cookies {
@@ -526,13 +591,19 @@ fn cmd_privacy(cli: &Cli, action: &tidymac::cli::args::PrivacyAction) -> Result<
                 if *app_cookies {
                     what.push("app cookies (signs you out of apps)");
                 }
-                if !confirm(&format!("Clean {}? Browsing history is not touched.", what.join(", ")))? {
+                if !confirm(&format!(
+                    "Clean {}? Browsing history is not touched.",
+                    what.join(", ")
+                ))? {
                     println!("  {} Cancelled", "✗".red());
                     return Ok(());
                 }
             }
 
             let result = tidymac::privacy::clean_privacy(&report, &opts)?;
+            if is_json(cli) {
+                return print_json(&output::clean_report_value(&result));
+            }
             output::print_clean_report(&result);
             Ok(())
         }
@@ -542,9 +613,9 @@ fn cmd_privacy(cli: &Cli, action: &tidymac::cli::args::PrivacyAction) -> Result<
 // ─── Viz ──────────────────────────────────────────────────────────────────────
 
 fn cmd_viz(cli: &Cli, _interactive: bool) -> Result<()> {
-    if !cli.quiet {
+    if is_human(cli) {
         println!();
-        println!("  {} Analyzing disk usage...", "📊");
+        println!("  📊 Analyzing disk usage...");
     }
 
     let usage = tidymac::viz::analyze_disk_usage();
@@ -567,8 +638,19 @@ fn cmd_viz(cli: &Cli, _interactive: bool) -> Result<()> {
 
 // ─── Docker ───────────────────────────────────────────────────────────────────
 
-fn cmd_docker(cli: &Cli, prune: bool, dry_run: bool, yes: bool) -> Result<()> {
+fn cmd_docker(cli: &Cli, prune: bool, volumes: bool, dry_run: bool, yes: bool) -> Result<()> {
     use tidymac::scanner::docker;
+
+    // `installed` and `running` are part of the JSON, so it covers every case.
+    if is_json(cli) && (!prune || dry_run) {
+        return print_json(&docker::get_docker_usage());
+    }
+    if prune {
+        require_yes(cli, yes)?;
+    }
+    if is_json(cli) && !docker::is_docker_running() {
+        anyhow::bail!("Docker is not running");
+    }
 
     if !docker::is_docker_installed() {
         println!("  Docker is not installed on this system.");
@@ -585,8 +667,7 @@ fn cmd_docker(cli: &Cli, prune: bool, dry_run: bool, yes: bool) -> Result<()> {
             let usage = docker::get_docker_usage();
             output::print_docker_usage(&usage);
             println!(
-                "  {} Dry run — would reclaim approximately {}. No changes made.",
-                "ℹ️",
+                "  ℹ️ Dry run — would reclaim approximately {}. No changes made.",
                 format::format_size(usage.reclaimable)
             );
             return Ok(());
@@ -596,21 +677,21 @@ fn cmd_docker(cli: &Cli, prune: bool, dry_run: bool, yes: bool) -> Result<()> {
             let usage = docker::get_docker_usage();
             output::print_docker_usage(&usage);
 
-            print!(
-                "  {} Prune dangling images, stopped containers, volumes, and build cache? [y/N] ",
-                "❓"
-            );
-            use std::io::Write;
-            std::io::stdout().flush()?;
-            let mut input = String::new();
-            std::io::stdin().read_line(&mut input)?;
-            if !input.trim().eq_ignore_ascii_case("y") {
+            let question = if volumes {
+                "Prune stopped containers, dangling images, build cache AND unused volumes (their data is lost)?"
+            } else {
+                "Prune stopped containers, dangling images and build cache? Volumes are kept."
+            };
+            if !confirm(question)? {
                 println!("  {} Cancelled", "✗".red());
                 return Ok(());
             }
         }
 
-        let report = docker::prune_dangling(false)?;
+        let report = docker::prune(volumes)?;
+        if is_json(cli) {
+            return print_json(&report);
+        }
         output::print_docker_prune_report(&report);
     } else {
         // Default: show usage
@@ -618,10 +699,7 @@ fn cmd_docker(cli: &Cli, prune: bool, dry_run: bool, yes: bool) -> Result<()> {
 
         match cli.format {
             OutputFormat::Human => output::print_docker_usage(&usage),
-            OutputFormat::Json => match serde_json::to_string_pretty(&usage) {
-                Ok(s) => println!("{}", s),
-                Err(e) => eprintln!("Error: {}", e),
-            },
+            OutputFormat::Json => print_json(&usage)?,
             OutputFormat::Quiet => {
                 println!(
                     "{}  {}  {}",
@@ -650,7 +728,7 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
             let show_progress = !cli.quiet && matches!(cli.format, OutputFormat::Human);
             if show_progress {
                 println!();
-                println!("  {} Scanning applications...", "🔍");
+                println!("  🔍 Scanning applications...");
             }
 
             let mut apps = tidymac::apps::discover_apps();
@@ -664,9 +742,7 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
 
             // Sort
             match sort {
-                AppSort::Name => {
-                    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                }
+                AppSort::Name => apps.sort_by_key(|a| a.name.to_lowercase()),
                 AppSort::Size => apps.sort_by(|a, b| b.total_size.cmp(&a.total_size)),
                 AppSort::LastOpened => apps.sort_by(|a, b| b.last_opened.cmp(&a.last_opened)),
             }
@@ -704,7 +780,8 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
                     output::print_app_info(app);
                     output::print_install_info(&tidymac::apps::install_info(&app.path));
                 }
-                tidymac::apps::AppLookup::Ambiguous(list) | tidymac::apps::AppLookup::NotFound(list) => {
+                tidymac::apps::AppLookup::Ambiguous(list)
+                | tidymac::apps::AppLookup::NotFound(list) => {
                     print_app_suggestions(name, &list);
                 }
             }
@@ -722,7 +799,8 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
             let apps = tidymac::apps::discover_apps();
             let app = match tidymac::apps::resolve_app(&apps, name) {
                 tidymac::apps::AppLookup::Found(a) => a,
-                tidymac::apps::AppLookup::Ambiguous(list) | tidymac::apps::AppLookup::NotFound(list) => {
+                tidymac::apps::AppLookup::Ambiguous(list)
+                | tidymac::apps::AppLookup::NotFound(list) => {
                     print_app_suggestions(name, &list);
                     return Ok(());
                 }
@@ -740,7 +818,11 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
             };
             if mode != CleanMode::DryRun && !yes {
                 let what = if *keep_bundle { "the data of" } else { "" };
-                let how = if *hard { "permanently delete" } else { "move to the undo area" };
+                let how = if *hard {
+                    "permanently delete"
+                } else {
+                    "move to the undo area"
+                };
                 if !confirm(&format!(
                     "Remove {} '{}' ({}) — {}?",
                     what,
@@ -766,7 +848,11 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
             Ok(())
         }
 
-        AppsAction::Orphans { ref clean, hard, yes } => {
+        AppsAction::Orphans {
+            ref clean,
+            hard,
+            yes,
+        } => {
             let groups = tidymac::apps::find_orphans();
             if clean.is_empty() {
                 match cli.format {
@@ -789,7 +875,11 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
             }
 
             let wanted: Vec<String> = clean.iter().map(|c| c.to_lowercase()).collect();
-            let selected: Vec<_> = groups.iter().filter(|g| wanted.contains(&g.bundle_id)).cloned().collect();
+            let selected: Vec<_> = groups
+                .iter()
+                .filter(|g| wanted.contains(&g.bundle_id))
+                .cloned()
+                .collect();
             if selected.is_empty() {
                 println!("  No orphaned leftovers for: {}", clean.join(", "));
                 return Ok(());
@@ -814,8 +904,16 @@ fn cmd_apps(cli: &Cli, action: &tidymac::cli::args::AppsAction) -> Result<()> {
                     })
                 })
                 .collect();
-            let mode = if *hard { CleanMode::HardDelete } else { CleanMode::SoftDelete };
-            let report = cleaner::execute(requests, Vec::new(), &cleaner::DeleteOptions::new(mode, "orphans"))?;
+            let mode = if *hard {
+                CleanMode::HardDelete
+            } else {
+                CleanMode::SoftDelete
+            };
+            let report = cleaner::execute(
+                requests,
+                Vec::new(),
+                &cleaner::DeleteOptions::new(mode, "orphans"),
+            )?;
             output::print_clean_report(&report);
             Ok(())
         }
@@ -872,7 +970,7 @@ fn cmd_startup(cli: &Cli, action: &tidymac::cli::args::StartupAction) -> Result<
                 OutputFormat::Quiet => {
                     for i in &items {
                         let status = if i.enabled { "on" } else { "off" };
-                        println!("{}  {}  {}", i.label, status, format!("{}", i.kind));
+                        println!("{}  {}  {}", i.label, status, i.kind);
                     }
                 }
             }
@@ -903,7 +1001,10 @@ fn cmd_startup(cli: &Cli, action: &tidymac::cli::args::StartupAction) -> Result<
             }
 
             if matches.len() > 1 {
-                println!("  Several startup items match '{}'. Use the exact label:", name);
+                println!(
+                    "  Several startup items match '{}'. Use the exact label:",
+                    name
+                );
                 for m in &matches {
                     println!("    {} {}", "•".dimmed(), m.label);
                 }
@@ -928,7 +1029,10 @@ fn cmd_startup(cli: &Cli, action: &tidymac::cli::args::StartupAction) -> Result<
             }
 
             if matches.len() > 1 {
-                println!("  Several startup items match '{}'. Use the exact label:", name);
+                println!(
+                    "  Several startup items match '{}'. Use the exact label:",
+                    name
+                );
                 for m in &matches {
                     println!("    {} {}", "•".dimmed(), m.label);
                 }
@@ -984,7 +1088,7 @@ fn cmd_undo(cli: &Cli, last: bool, session: Option<String>, list: bool) -> Resul
     } else {
         // Show help + active sessions
         println!();
-        println!("  {} Undo a previous cleanup operation", "↩️");
+        println!("  ↩️ Undo a previous cleanup operation");
         println!();
         println!("  Usage:");
         println!("    {} Restore last session", "tidymac undo --last".cyan());
@@ -1019,7 +1123,7 @@ fn cmd_undo(cli: &Cli, last: bool, session: Option<String>, list: bool) -> Resul
     // Validate the session
     let manifest = CleanManifest::load_from_session(&session_id)?;
     if manifest.restored {
-        println!("  {} Session '{}' was already restored.", "ℹ️", session_id);
+        println!("  ℹ️ Session '{}' was already restored.", session_id);
         return Ok(());
     }
 
@@ -1029,14 +1133,15 @@ fn cmd_undo(cli: &Cli, last: bool, session: Option<String>, list: bool) -> Resul
         .filter(|i| i.success && i.staged_path.is_some())
         .count();
 
-    println!();
-    println!(
-        "  {} Restoring session '{}' — {} files ({})",
-        "↩️",
-        session_id.cyan(),
-        restorable_count,
-        format::format_size(manifest.total_bytes)
-    );
+    if is_human(cli) {
+        println!();
+        println!(
+            "  ↩️ Restoring session '{}' — {} files ({})",
+            session_id.cyan(),
+            restorable_count,
+            format::format_size(manifest.total_bytes)
+        );
+    }
 
     let show_progress = !cli.quiet && matches!(cli.format, OutputFormat::Human);
     let report = cleaner::restore_session(&session_id, show_progress)?;
@@ -1068,7 +1173,7 @@ fn cmd_undo(cli: &Cli, last: bool, session: Option<String>, list: bool) -> Resul
 // ─── Purge ────────────────────────────────────────────────────────────────────
 
 fn cmd_purge(
-    _cli: &Cli,
+    cli: &Cli,
     expired: bool,
     all: bool,
     session: Option<String>,
@@ -1103,8 +1208,7 @@ fn cmd_purge(
             println!("  {} Loaded with launchd ({})", "✓".green(), domain);
         } else {
             println!(
-                "  {} Load with: {}",
-                "💡",
+                "  💡 Load with: {}",
                 format!("launchctl bootstrap {} {}", domain, plist_path.display()).cyan()
             );
         }
@@ -1113,10 +1217,14 @@ fn cmd_purge(
         return Ok(());
     }
 
+    if all || session.is_some() {
+        require_yes(cli, yes)?;
+    }
+
     // Purge specific session
     if let Some(sid) = session {
         if !yes {
-            print!("  {} Permanently purge session '{}'? [y/N] ", "❓", sid);
+            print!("  ❓ Permanently purge session '{}'? [y/N] ", sid);
             use std::io::Write;
             std::io::stdout().flush()?;
             let mut input = String::new();
@@ -1127,9 +1235,11 @@ fn cmd_purge(
             }
         }
         let freed = cleaner::purge_session(&sid)?;
+        if is_json(cli) {
+            return print_json(&serde_json::json!({ "session_id": sid, "bytes_freed": freed }));
+        }
         println!(
-            "  {} Purged '{}', freed {}",
-            "🔥",
+            "  🔥 Purged '{}', freed {}",
             sid,
             format::format_size(freed)
         );
@@ -1143,8 +1253,7 @@ fn cmd_purge(
 
         if !yes {
             print!(
-                "  {} Permanently purge ALL {} sessions ({})? [y/N] ",
-                "❓",
+                "  ❓ Permanently purge ALL {} sessions ({})? [y/N] ",
                 sessions.len(),
                 format::format_size(total)
             );
@@ -1159,6 +1268,9 @@ fn cmd_purge(
         }
 
         let report = cleaner::purge_all()?;
+        if is_json(cli) {
+            return print_json(&report);
+        }
         output::print_purge_report(&report);
         return Ok(());
     }
@@ -1166,13 +1278,16 @@ fn cmd_purge(
     // Purge expired
     if expired {
         let report = cleaner::purge_expired()?;
+        if is_json(cli) {
+            return print_json(&report);
+        }
         output::print_purge_report(&report);
         return Ok(());
     }
 
     // No flags — show help
     println!();
-    println!("  {} Purge staging area sessions", "🔥");
+    println!("  🔥 Purge staging area sessions");
     println!();
     println!("  Usage:");
     println!("    {} Expired only", "tidymac purge --expired".cyan());
@@ -1209,7 +1324,7 @@ fn cmd_purge(
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
-fn cmd_config(action: &ConfigAction) -> Result<()> {
+fn cmd_config(cli: &Cli, action: &ConfigAction) -> Result<()> {
     match action {
         ConfigAction::Init => {
             Config::init_dirs()?;
@@ -1221,6 +1336,9 @@ fn cmd_config(action: &ConfigAction) -> Result<()> {
         }
         ConfigAction::Show => {
             let config = Config::load()?;
+            if is_json(cli) {
+                return print_json(&config);
+            }
             println!("{}", toml::to_string_pretty(&config)?);
             Ok(())
         }
@@ -1232,16 +1350,7 @@ fn cmd_config(action: &ConfigAction) -> Result<()> {
         }
         ConfigAction::Set { key, value } => {
             let mut config = Config::load()?;
-            match key.as_str() {
-                "stale_days" => config.stale_days = value.parse()?,
-                "large_file_threshold_mb" => config.large_file_threshold_mb = value.parse()?,
-                "staging_retention_days" => config.staging_retention_days = value.parse()?,
-                "default_profile" => config.default_profile = value.clone(),
-                "exclude_paths" => {
-                    config.exclude_paths = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-                }
-                _ => anyhow::bail!("Unknown config key: {}", key),
-            }
+            config.set(key, value)?;
             config.save()?;
             println!("  {} Set {} = {}", "✓".green(), key, value);
             Ok(())
@@ -1259,34 +1368,43 @@ fn cmd_config(action: &ConfigAction) -> Result<()> {
 
 // ─── Status ───────────────────────────────────────────────────────────────────
 
-fn cmd_status(diagnostics: bool) -> Result<()> {
+fn cmd_status(cli: &Cli, diagnostics: bool) -> Result<()> {
     let config = Config::load()?;
 
     if diagnostics {
         return generate_diagnostics();
     }
 
+    if is_json(cli) {
+        let health = cleaner::check_staging_health()?;
+        return print_json(&serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "config": config,
+            "staging": health,
+            "recent_sessions": CleanManifest::list_sessions()?.into_iter().take(5).collect::<Vec<_>>(),
+        }));
+    }
+
     println!();
-    println!("  {} TidyMac Status", "📊");
+    println!("  📊 TidyMac Status");
     println!("{}", "─".repeat(60).dimmed());
     println!();
 
-    println!("  {} Default profile: {}", "⚙️", config.default_profile);
+    println!("  ⚙️ Default profile: {}", config.default_profile);
     println!(
-        "  {} Staging retention: {} days",
-        "⚙️", config.staging_retention_days
+        "  ⚙️ Staging retention: {} days",
+        config.staging_retention_days
     );
     println!(
-        "  {} Large file threshold: {} MB",
-        "⚙️", config.large_file_threshold_mb
+        "  ⚙️ Large file threshold: {} MB",
+        config.large_file_threshold_mb
     );
 
     // Staging health
     let health = cleaner::check_staging_health()?;
     println!();
     println!(
-        "  {} Staging: {} sessions, {} used",
-        "📦",
+        "  📦 Staging: {} sessions, {} used",
         health.session_count,
         format::format_size(health.total_size)
     );
@@ -1304,19 +1422,18 @@ fn cmd_status(diagnostics: bool) -> Result<()> {
     // Scan cache info
     if let Some(cache) = tidymac::scanner::cache::ScanCache::load(&config.default_profile) {
         println!(
-            "  {} Scan cache: {} entries, updated {}",
-            "⚡",
+            "  ⚡ Scan cache: {} entries, updated {}",
             cache.entry_count(),
             cache.age_string()
         );
     } else {
-        println!("  {} Scan cache: empty (first scan will populate)", "⚡");
+        println!("  ⚡ Scan cache: empty (first scan will populate)");
     }
 
     // Recent sessions
     let sessions = CleanManifest::list_sessions()?;
     if !sessions.is_empty() {
-        println!("  {} Recent sessions:", "📋");
+        println!("  📋 Recent sessions:");
         for s in sessions.iter().take(5) {
             let status = if s.restored {
                 "restored".green().to_string()
@@ -1337,7 +1454,7 @@ fn cmd_status(diagnostics: bool) -> Result<()> {
     }
 
     println!();
-    println!("  {} Profiles:", "📋");
+    println!("  📋 Profiles:");
     for name in Profile::available_profiles() {
         println!("    {} {}", "•".dimmed(), name);
     }
@@ -1411,7 +1528,7 @@ fn cmd_map(cli: &Cli, path: Option<String>, depth: usize, top: usize) -> Result<
     }
     if !cli.quiet && matches!(cli.format, OutputFormat::Human) {
         println!();
-        println!("  {} Mapping {} ...", "🗺", format::format_path(&root).cyan());
+        println!("  🗺 Mapping {} ...", format::format_path(&root).cyan());
         println!();
     }
     let tree = tidymac::viz::build_tree(
@@ -1438,7 +1555,7 @@ fn cmd_system_data(cli: &Cli) -> Result<()> {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
         _ => {
             println!();
-            println!("  {} What's in System Data", "🧩");
+            println!("  🧩 What's in System Data");
             println!("{}", "─".repeat(70).dimmed());
             for e in &report.entries {
                 let size = e
@@ -1451,7 +1568,7 @@ fn cmd_system_data(cli: &Cli) -> Result<()> {
             }
             println!();
             for n in &report.notes {
-                println!("  {} {}", "ℹ️", n);
+                println!("  ℹ️ {}", n);
             }
             println!();
         }
@@ -1465,7 +1582,7 @@ fn cmd_schedule(cli: &Cli, action: &tidymac::cli::args::ScheduleAction) -> Resul
     use tidymac::cli::args::ScheduleAction;
     match action {
         ScheduleAction::Install { every } => {
-            let profile = cli.profile.as_deref().unwrap_or("quick");
+            let profile = &profile_name(cli)?;
             let status = tidymac::schedule::install(profile, *every, None)?;
             println!(
                 "  {} Scheduled a {} dry-run report for profile '{}'.",
@@ -1473,7 +1590,10 @@ fn cmd_schedule(cli: &Cli, action: &tidymac::cli::args::ScheduleAction) -> Resul
                 status.interval,
                 status.profile
             );
-            println!("    Reports are saved in {}", format::format_path(&tidymac::schedule::reports_dir()));
+            println!(
+                "    Reports are saved in {}",
+                format::format_path(&tidymac::schedule::reports_dir())
+            );
             println!("    Nothing is ever deleted by scheduled reports.");
         }
         ScheduleAction::Remove => {
@@ -1483,10 +1603,19 @@ fn cmd_schedule(cli: &Cli, action: &tidymac::cli::args::ScheduleAction) -> Resul
                 println!("  No scheduled report was installed.");
             }
         }
+        ScheduleAction::Status if is_json(cli) => {
+            print_json(&serde_json::json!({
+                "schedule": tidymac::schedule::status(),
+                "latest_report": tidymac::schedule::latest_report(),
+            }))?;
+        }
         ScheduleAction::Status => {
             match tidymac::schedule::status() {
-                Some(s) => println!("  {} {} report for profile '{}'", "⏰", s.interval, s.profile),
-                None => println!("  No scheduled report. Install with {}", "tidymac schedule install --profile developer --every weekly".cyan()),
+                Some(s) => println!("  ⏰ {} report for profile '{}'", s.interval, s.profile),
+                None => println!(
+                    "  No scheduled report. Install with {}",
+                    "tidymac schedule install --profile developer --every weekly".cyan()
+                ),
             }
             if let Some(r) = tidymac::schedule::latest_report() {
                 println!(
@@ -1495,7 +1624,12 @@ fn cmd_schedule(cli: &Cli, action: &tidymac::cli::args::ScheduleAction) -> Resul
                     format::format_size(r.total_reclaimable)
                 );
                 for line in r.items.iter().take(8) {
-                    println!("    {} {:<36} {:>10}", "•".dimmed(), line.name, format::format_size(line.size_bytes));
+                    println!(
+                        "    {} {:<36} {:>10}",
+                        "•".dimmed(),
+                        line.name,
+                        format::format_size(line.size_bytes)
+                    );
                 }
             }
         }
@@ -1504,8 +1638,11 @@ fn cmd_schedule(cli: &Cli, action: &tidymac::cli::args::ScheduleAction) -> Resul
 }
 
 fn cmd_report(cli: &Cli) -> Result<()> {
-    let profile = cli.profile.as_deref().unwrap_or("quick");
+    let profile = &profile_name(cli)?;
     let (path, summary) = tidymac::schedule::write_report(profile)?;
+    if is_json(cli) {
+        return print_json(&summary);
+    }
     println!(
         "{} report: {} reclaimable — {}",
         summary.timestamp.to_rfc3339(),

@@ -1,10 +1,11 @@
 pub mod apfs;
+pub mod cancel;
 pub mod config;
 pub mod errors;
 pub mod format;
 pub mod observability;
 pub mod permissions;
+pub mod progress;
 pub mod running;
 pub mod safety;
-pub mod scan_cache;
 pub mod sys;

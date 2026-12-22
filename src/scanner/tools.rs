@@ -57,12 +57,18 @@ pub fn estimate(item: &mut ScanItem) -> bool {
             item.size_bytes > 0
         }
         ToolAction::SimctlDeletePreviews | ToolAction::GoCleanModcache => {
-            let tool = if action == ToolAction::GoCleanModcache { "go" } else { "xcrun" };
+            let tool = if action == ToolAction::GoCleanModcache {
+                "go"
+            } else {
+                "xcrun"
+            };
             if find_executable(tool).is_none() {
                 return false;
             }
             let roots: Vec<PathBuf> = if action == ToolAction::GoCleanModcache {
-                go_modcache().map(|p| vec![p]).unwrap_or_else(|| item.roots.clone())
+                go_modcache()
+                    .map(|p| vec![p])
+                    .unwrap_or_else(|| item.roots.clone())
             } else {
                 item.roots.clone()
             };
@@ -114,7 +120,10 @@ pub fn unavailable_simulators() -> Vec<PathBuf> {
 }
 
 fn go_modcache() -> Option<PathBuf> {
-    let out = tool_command("go").args(["env", "GOMODCACHE"]).output().ok()?;
+    let out = tool_command("go")
+        .args(["env", "GOMODCACHE"])
+        .output()
+        .ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() {
         None
@@ -124,11 +133,17 @@ fn go_modcache() -> Option<PathBuf> {
 }
 
 fn run(cmd: &mut std::process::Command, label: &str) -> Result<String> {
-    let out = cmd.output().with_context(|| format!("Failed to run {}", label))?;
+    let out = cmd
+        .output()
+        .with_context(|| format!("Failed to run {}", label))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
-        anyhow::bail!("{} failed: {}", label, String::from_utf8_lossy(&out.stderr).trim())
+        anyhow::bail!(
+            "{} failed: {}",
+            label,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
     }
 }
 
@@ -136,11 +151,13 @@ fn run(cmd: &mut std::process::Command, label: &str) -> Result<String> {
 pub fn execute(action: &ToolAction) -> Result<String> {
     match action {
         ToolAction::DockerPrune => {
-            let report = super::docker::prune_dangling(false)?;
+            let report = super::docker::prune(false)?;
             if report.errors.is_empty() {
                 Ok(format!(
-                    "docker prune: {} containers, {} images, {} volumes removed",
-                    report.containers_removed, report.images_removed, report.volumes_removed
+                    "docker prune: {} containers and {} images removed, {} freed",
+                    report.containers_removed,
+                    report.images_removed,
+                    crate::common::format::format_size(report.bytes_freed)
                 ))
             } else {
                 anyhow::bail!("docker prune: {}", report.errors.join("; "))
@@ -161,7 +178,10 @@ pub fn execute(action: &ToolAction) -> Result<String> {
             Ok("Deleted SwiftUI preview simulators".into())
         }
         ToolAction::GoCleanModcache => {
-            run(tool_command("go").args(["clean", "-modcache"]), "go clean -modcache")?;
+            run(
+                tool_command("go").args(["clean", "-modcache"]),
+                "go clean -modcache",
+            )?;
             Ok("Emptied the Go module cache".into())
         }
     }

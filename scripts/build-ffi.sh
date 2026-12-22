@@ -12,6 +12,16 @@ echo "🔨 Building TidyMac Rust library..."
 
 cd "$PROJECT_DIR"
 
+# Rust may be installed without being on this shell's PATH yet.
+if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "❌ Rust is needed to build TidyMac, and cargo was not found."
+    echo "   Install it from https://rustup.rs, open a new Terminal window and try again."
+    exit 1
+fi
+
 # Build for current architecture (release)
 cargo build --release
 

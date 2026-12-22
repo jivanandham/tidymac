@@ -1,10 +1,10 @@
 #!/bin/bash
 # TidyMac Installer
-# Usage: curl -fsSL https://raw.githubusercontent.com/jeevakrishnasamy/tidymac/main/scripts/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/jivanandham/tidymac/main/scripts/install.sh | bash
 
 set -e
 
-REPO="jeevakrishnasamy/tidymac"
+REPO="jivanandham/tidymac"
 INSTALL_DIR="/usr/local/bin"
 VERSION="latest"
 
@@ -54,7 +54,7 @@ echo "  Downloading from: $DOWNLOAD_URL"
 
 # Download and install
 TMPDIR=$(mktemp -d)
-curl -sL "$DOWNLOAD_URL" -o "$TMPDIR/tidymac.tar.gz"
+curl -fsSL "$DOWNLOAD_URL" -o "$TMPDIR/tidymac.tar.gz"
 cd "$TMPDIR"
 tar -xzf tidymac.tar.gz
 

@@ -55,7 +55,11 @@ impl InstalledApp {
 
     /// Bytes of leftovers (everything except the bundle).
     pub fn leftovers_size(&self) -> u64 {
-        self.associated_files.iter().filter(|f| f.exists).map(|f| f.size).sum()
+        self.associated_files
+            .iter()
+            .filter(|f| f.exists)
+            .map(|f| f.size)
+            .sum()
     }
 }
 
@@ -139,13 +143,19 @@ impl AssociatedKind {
             ("/Library/Application Support/", AssociatedKind::AppSupport),
             ("/Library/Caches/", AssociatedKind::Cache),
             ("/Library/Preferences/", AssociatedKind::Preferences),
-            ("/Library/Saved Application State/", AssociatedKind::SavedState),
+            (
+                "/Library/Saved Application State/",
+                AssociatedKind::SavedState,
+            ),
             ("/Library/Containers/", AssociatedKind::Container),
             ("/Library/Group Containers/", AssociatedKind::GroupContainer),
             ("/Library/Cookies/", AssociatedKind::Cookies),
             ("/Library/HTTPStorages/", AssociatedKind::HttpStorage),
             ("/Library/WebKit/", AssociatedKind::WebKit),
-            ("/Library/Logs/DiagnosticReports/", AssociatedKind::CrashReports),
+            (
+                "/Library/Logs/DiagnosticReports/",
+                AssociatedKind::CrashReports,
+            ),
             ("/Library/Logs/", AssociatedKind::Logs),
             ("/Library/LaunchAgents/", AssociatedKind::LaunchAgent),
         ];
@@ -181,20 +191,46 @@ impl std::fmt::Display for AssociatedKind {
 
 /// Discover all installed applications
 pub fn discover_apps() -> Vec<InstalledApp> {
-    let mut apps = Vec::new();
+    use rayon::prelude::*;
 
-    scan_app_directory(Path::new("/Applications"), AppSource::Applications, &mut apps, 1);
-    if let Some(home) = dirs::home_dir() {
-        scan_app_directory(&home.join("Applications"), AppSource::UserApplications, &mut apps, 1);
-    }
-
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    let bundles = installed_bundles();
+    let mut apps: Vec<InstalledApp> = bundles
+        .into_par_iter()
+        .filter_map(|(path, source)| parse_app_bundle(&path, source))
+        .collect();
+    fill_last_opened(&mut apps);
+    apps.sort_by_key(|a| a.name.to_lowercase());
     apps
 }
 
-/// Scan a directory for .app bundles (and one level of plain sub-folders,
-/// e.g. /Applications/Utilities or /Applications/Adobe Foo/).
-fn scan_app_directory(dir: &Path, source: AppSource, apps: &mut Vec<InstalledApp>, depth: usize) {
+/// Paths of the installed app bundles, without measuring them.
+pub fn installed_bundles() -> Vec<(PathBuf, AppSource)> {
+    let mut found = Vec::new();
+    find_bundles(
+        Path::new("/Applications"),
+        AppSource::Applications,
+        &mut found,
+        1,
+    );
+    if let Some(home) = dirs::home_dir() {
+        find_bundles(
+            &home.join("Applications"),
+            AppSource::UserApplications,
+            &mut found,
+            1,
+        );
+    }
+    found
+}
+
+/// Look for .app bundles in a folder and one level of plain sub-folders,
+/// e.g. /Applications/Utilities or /Applications/Adobe Foo/.
+fn find_bundles(
+    dir: &Path,
+    source: AppSource,
+    found: &mut Vec<(PathBuf, AppSource)>,
+    depth: usize,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -207,13 +243,46 @@ fn scan_app_directory(dir: &Path, source: AppSource, apps: &mut Vec<InstalledApp
             continue;
         }
         if path.extension().and_then(|e| e.to_str()) == Some("app") {
-            if let Some(app) = parse_app_bundle(&path, source.clone()) {
-                apps.push(app);
-            }
+            found.push((path, source.clone()));
         } else if depth > 0 {
-            scan_app_directory(&path, source.clone(), apps, depth - 1);
+            find_bundles(&path, source.clone(), found, depth - 1);
         }
     }
+}
+
+/// Ask Spotlight when each app was last opened. The access time of the bundle is no
+/// substitute: backups, indexing and TidyMac's own scans change it.
+fn fill_last_opened(apps: &mut [InstalledApp]) {
+    if apps.is_empty() {
+        return;
+    }
+    let output = std::process::Command::new("/usr/bin/mdls")
+        .args(["-raw", "-name", "kMDItemLastUsedDate"])
+        .args(apps.iter().map(|a| &a.path))
+        .output();
+    if let Ok(out) = output {
+        let dates = parse_last_used(&String::from_utf8_lossy(&out.stdout), apps.len());
+        for (app, date) in apps.iter_mut().zip(dates) {
+            app.last_opened = date;
+        }
+    }
+}
+
+/// `mdls -raw` separates the values by NUL and writes `(null)` for unknown ones.
+/// If the number of values is off, none of them can be attributed.
+fn parse_last_used(raw: &str, expected: usize) -> Vec<Option<SystemTime>> {
+    let values: Vec<&str> = raw.trim_end_matches('\0').split('\0').collect();
+    if values.len() != expected {
+        return vec![None; expected];
+    }
+    values
+        .into_iter()
+        .map(|v| {
+            chrono::DateTime::parse_from_str(v.trim(), "%Y-%m-%d %H:%M:%S %z")
+                .ok()
+                .map(SystemTime::from)
+        })
+        .collect()
 }
 
 /// Parse an .app bundle to extract metadata
@@ -222,9 +291,8 @@ pub fn parse_app_bundle(app_path: &Path, source: AppSource) -> Option<InstalledA
     let info = parse_info_plist(&app_path.join("Contents/Info.plist"));
 
     let app_size = crate::scanner::walker::dir_size(app_path);
-    let last_opened = std::fs::metadata(app_path).ok().and_then(|m| m.accessed().ok());
-
-    let associated = find_associated_files_full(&name, info.bundle_id.as_deref(), info.executable.as_deref());
+    let associated =
+        find_associated_files_full(&name, info.bundle_id.as_deref(), info.executable.as_deref());
     let assoc_size: u64 = associated.iter().filter(|a| a.exists).map(|a| a.size).sum();
 
     let source = if info
@@ -247,7 +315,7 @@ pub fn parse_app_bundle(app_path: &Path, source: AppSource) -> Option<InstalledA
         app_size,
         associated_files: associated,
         total_size: app_size + assoc_size,
-        last_opened,
+        last_opened: None, // see fill_last_opened
         source,
     })
 }
@@ -266,7 +334,11 @@ fn parse_info_plist(path: &Path) -> BundleInfo {
         Err(_) => return info,
     };
     if let Some(dict) = value.as_dictionary() {
-        let get = |k: &str| dict.get(k).and_then(|v| v.as_string()).map(|s| s.to_string());
+        let get = |k: &str| {
+            dict.get(k)
+                .and_then(|v| v.as_string())
+                .map(|s| s.to_string())
+        };
         info.bundle_id = get("CFBundleIdentifier");
         info.version = get("CFBundleShortVersionString");
         info.executable = get("CFBundleExecutable");
@@ -281,9 +353,32 @@ pub fn bundle_id_of(app_path: &Path) -> Option<String> {
 
 /// Names too generic to use for name-based matching.
 const GENERIC_NAMES: &[&str] = &[
-    "app", "apps", "data", "cache", "caches", "logs", "helper", "update", "updater", "agent",
-    "google", "microsoft", "adobe", "apple", "mozilla", "jetbrains", "default", "common",
-    "shared", "temp", "tmp", "user", "users", "settings", "config", "electron",
+    "app",
+    "apps",
+    "data",
+    "cache",
+    "caches",
+    "logs",
+    "helper",
+    "update",
+    "updater",
+    "agent",
+    "google",
+    "microsoft",
+    "adobe",
+    "apple",
+    "mozilla",
+    "jetbrains",
+    "default",
+    "common",
+    "shared",
+    "temp",
+    "tmp",
+    "user",
+    "users",
+    "settings",
+    "config",
+    "electron",
 ];
 
 fn name_is_distinctive(name: &str) -> bool {
@@ -314,7 +409,11 @@ pub fn find_associated_files_full(
             let exact = |rel: &str, kind: AssociatedKind, files: &mut Vec<AssociatedFile>| {
                 check_associated(&lib.join(rel).join(bid), kind, MatchKind::BundleId, files);
             };
-            exact("Application Support", AssociatedKind::AppSupport, &mut files);
+            exact(
+                "Application Support",
+                AssociatedKind::AppSupport,
+                &mut files,
+            );
             exact("Caches", AssociatedKind::Cache, &mut files);
             exact("Containers", AssociatedKind::Container, &mut files);
             exact("HTTPStorages", AssociatedKind::HttpStorage, &mut files);
@@ -329,7 +428,8 @@ pub fn find_associated_files_full(
                 &mut files,
             );
             check_associated(
-                &lib.join("Saved Application State").join(format!("{}.savedState", bid)),
+                &lib.join("Saved Application State")
+                    .join(format!("{}.savedState", bid)),
                 AssociatedKind::SavedState,
                 MatchKind::BundleId,
                 &mut files,
@@ -341,26 +441,42 @@ pub fn find_associated_files_full(
                 &mut files,
             );
             check_associated(
-                &lib.join("HTTPStorages").join(format!("{}.binarycookies", bid)),
+                &lib.join("HTTPStorages")
+                    .join(format!("{}.binarycookies", bid)),
                 AssociatedKind::Cookies,
                 MatchKind::BundleId,
                 &mut files,
             );
 
             // Prefixed entries: <id>.<something>
-            scan_dir_matching(&lib.join("Preferences/ByHost"), AssociatedKind::Preferences, &mut files, |n| {
-                has_id_prefix(n, bid)
-            });
-            scan_dir_matching(&lib.join("LaunchAgents"), AssociatedKind::LaunchAgent, &mut files, |n| {
-                n.ends_with(".plist") && (n == format!("{}.plist", bid) || has_id_prefix(n, bid))
-            });
-            scan_dir_matching(&lib.join("Caches"), AssociatedKind::Cache, &mut files, |n| {
-                has_id_prefix(n, bid)
-            });
+            scan_dir_matching(
+                &lib.join("Preferences/ByHost"),
+                AssociatedKind::Preferences,
+                &mut files,
+                |n| has_id_prefix(n, bid),
+            );
+            scan_dir_matching(
+                &lib.join("LaunchAgents"),
+                AssociatedKind::LaunchAgent,
+                &mut files,
+                |n| {
+                    n.ends_with(".plist")
+                        && (n == format!("{}.plist", bid) || has_id_prefix(n, bid))
+                },
+            );
+            scan_dir_matching(
+                &lib.join("Caches"),
+                AssociatedKind::Cache,
+                &mut files,
+                |n| has_id_prefix(n, bid),
+            );
             // Group containers: group.<id>, <TEAMID>.<id>, either optionally followed by .suffix
-            scan_dir_matching(&lib.join("Group Containers"), AssociatedKind::GroupContainer, &mut files, |n| {
-                group_container_matches(n, bid)
-            });
+            scan_dir_matching(
+                &lib.join("Group Containers"),
+                AssociatedKind::GroupContainer,
+                &mut files,
+                |n| group_container_matches(n, bid),
+            );
         }
     }
 
@@ -372,7 +488,11 @@ pub fn find_associated_files_full(
             AssociatedKind::CrashReports,
             MatchKind::Executable,
             &mut files,
-            |n| n.len() > exe.len() && n.starts_with(exe) && matches!(n.as_bytes()[exe.len()], b'-' | b'_' | b'.'),
+            |n| {
+                n.len() > exe.len()
+                    && n.starts_with(exe)
+                    && matches!(n.as_bytes()[exe.len()], b'-' | b'_' | b'.')
+            },
         );
     }
 
@@ -383,7 +503,12 @@ pub fn find_associated_files_full(
             ("Caches", AssociatedKind::Cache),
             ("Logs", AssociatedKind::Logs),
         ] {
-            check_associated(&lib.join(rel).join(app_name), kind, MatchKind::Name, &mut files);
+            check_associated(
+                &lib.join(rel).join(app_name),
+                kind,
+                MatchKind::Name,
+                &mut files,
+            );
         }
     }
 
@@ -412,7 +537,11 @@ fn group_container_matches(name: &str, id: &str) -> bool {
     } else if let Some(idx) = name.find('.') {
         // <TEAMID>.<id> — team ids are 10 upper-case alphanumerics
         let team = &name[..idx];
-        if team.len() == 10 && team.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        if team.len() == 10
+            && team
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        {
             name[idx + 1..].to_lowercase()
         } else {
             return false;
@@ -423,7 +552,12 @@ fn group_container_matches(name: &str, id: &str) -> bool {
     rest == i || (rest.len() > i.len() && rest.starts_with(&i) && rest.as_bytes()[i.len()] == b'.')
 }
 
-fn scan_dir_matching<F: Fn(&str) -> bool>(dir: &Path, kind: AssociatedKind, files: &mut Vec<AssociatedFile>, pred: F) {
+fn scan_dir_matching<F: Fn(&str) -> bool>(
+    dir: &Path,
+    kind: AssociatedKind,
+    files: &mut Vec<AssociatedFile>,
+    pred: F,
+) {
     scan_dir_matching_as(dir, kind, MatchKind::BundleId, files, pred)
 }
 
@@ -445,7 +579,12 @@ fn scan_dir_matching_as<F: Fn(&str) -> bool>(
 }
 
 /// Add a path as an associated file if it exists.
-pub fn check_associated(path: &Path, kind: AssociatedKind, matched_by: MatchKind, files: &mut Vec<AssociatedFile>) {
+pub fn check_associated(
+    path: &Path,
+    kind: AssociatedKind,
+    matched_by: MatchKind,
+    files: &mut Vec<AssociatedFile>,
+) {
     let md = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(_) => return,
@@ -470,13 +609,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn last_used_dates_are_matched_by_position() {
+        let dates = parse_last_used("2026-11-08 18:00:00 +0000\0(null)", 2);
+        assert!(dates[0].is_some() && dates[1].is_none());
+        assert_eq!(parse_last_used("(null)", 2), vec![None, None]);
+    }
+
+    #[test]
     fn group_container_matching() {
-        assert!(group_container_matches("group.com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap"));
-        assert!(group_container_matches("BQR82RBBHL.com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap"));
-        assert!(group_container_matches("BQR82RBBHL.com.tinyspeck.slackmacgap.shared", "com.tinyspeck.slackmacgap"));
-        assert!(!group_container_matches("group.com.tinyspeck.slackmacgapx", "com.tinyspeck.slackmacgap"));
-        assert!(!group_container_matches("com.other.app", "com.tinyspeck.slackmacgap"));
-        assert!(!group_container_matches("lowercase1.com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap"));
+        assert!(group_container_matches(
+            "group.com.tinyspeck.slackmacgap",
+            "com.tinyspeck.slackmacgap"
+        ));
+        assert!(group_container_matches(
+            "BQR82RBBHL.com.tinyspeck.slackmacgap",
+            "com.tinyspeck.slackmacgap"
+        ));
+        assert!(group_container_matches(
+            "BQR82RBBHL.com.tinyspeck.slackmacgap.shared",
+            "com.tinyspeck.slackmacgap"
+        ));
+        assert!(!group_container_matches(
+            "group.com.tinyspeck.slackmacgapx",
+            "com.tinyspeck.slackmacgap"
+        ));
+        assert!(!group_container_matches(
+            "com.other.app",
+            "com.tinyspeck.slackmacgap"
+        ));
+        assert!(!group_container_matches(
+            "lowercase1.com.tinyspeck.slackmacgap",
+            "com.tinyspeck.slackmacgap"
+        ));
     }
 
     #[test]

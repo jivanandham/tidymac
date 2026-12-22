@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use super::targets::{Category, DevTool, SafetyLevel, ScanItem};
-use crate::common::safety::DeletePolicy;
 use super::walker;
+use crate::common::safety::DeletePolicy;
 
 /// Detect installed developer tools and their cache sizes
 pub fn detect_dev_environment() -> Vec<DevToolInfo> {
@@ -144,14 +144,16 @@ pub fn project_search_roots() -> Vec<PathBuf> {
     }
     // Drop roots nested inside another root (they'd be walked twice).
     let all = roots.clone();
-    roots.retain(|r| {
-        !all.iter()
-            .any(|o| o != r && r.starts_with(o))
-    });
+    roots.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o)));
     roots
 }
 
-fn artifact_item(name: String, tool: DevTool, reason: String, files: Vec<super::targets::FileEntry>) -> ScanItem {
+fn artifact_item(
+    name: String,
+    tool: DevTool,
+    reason: String,
+    files: Vec<super::targets::FileEntry>,
+) -> ScanItem {
     let total_size: u64 = files.iter().map(|f| f.size_bytes).sum();
     // Each entry's project folder is its root: the entry is strictly inside it.
     let mut roots: Vec<PathBuf> = files

@@ -46,12 +46,6 @@ final class TidyMacBridgeTests: XCTestCase {
         XCTAssertEqual(result?.bytesStaged, 2048)
         XCTAssertEqual(result?.bytesFreed, 0)
         XCTAssertEqual(result?.skipped.first?.reason, "in use")
-        XCTAssertNil(result?.error)
-    }
-
-    func testCleanResultCarriesErrors() {
-        let result = CleanResult(from: ["error": "Run a scan first"])
-        XCTAssertEqual(result?.error, "Run a scan first")
     }
 
     func testAppIdentifierPrefersBundleId() {

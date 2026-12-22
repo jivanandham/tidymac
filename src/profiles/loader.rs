@@ -64,10 +64,16 @@ impl CustomRule {
         let home = dirs::home_dir().unwrap_or_default();
         for raw in &self.paths {
             if !(raw.starts_with("~/") || raw.starts_with(&*home.to_string_lossy())) {
-                problems.push(format!("rule '{}': path '{}' must be inside your home folder", self.name, raw));
+                problems.push(format!(
+                    "rule '{}': path '{}' must be inside your home folder",
+                    self.name, raw
+                ));
             }
             if raw.split('/').any(|c| c == "..") {
-                problems.push(format!("rule '{}': path '{}' may not contain '..'", self.name, raw));
+                problems.push(format!(
+                    "rule '{}': path '{}' may not contain '..'",
+                    self.name, raw
+                ));
             }
         }
         problems
@@ -88,7 +94,11 @@ impl CustomRule {
             min_age_days: self.min_age_days,
             min_size_bytes: self.min_size_mb.map(|mb| mb * 1024 * 1024),
             exclude: self.exclude.clone(),
-            extensions: self.extensions.iter().map(|e| e.trim_start_matches('.').to_lowercase()).collect(),
+            extensions: self
+                .extensions
+                .iter()
+                .map(|e| e.trim_start_matches('.').to_lowercase())
+                .collect(),
             ..Default::default()
         }
     }
@@ -214,6 +224,11 @@ impl Profile {
             return Ok(profile);
         }
 
+        // The name becomes a file name: don't let it point anywhere else.
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) {
+            anyhow::bail!("Invalid profile name: '{}'", name);
+        }
+
         // Then check user profiles directory
         let path = crate::common::config::Config::profiles_dir().join(format!("{}.toml", name));
         if path.exists() {
@@ -230,6 +245,21 @@ impl Profile {
         )
     }
 
+    /// Load a profile and apply the user's threshold overrides from the config.
+    pub fn load_with_config(name: &str) -> Result<Self> {
+        let mut profile = Self::load(name)?;
+        profile.apply_config(&crate::common::config::Config::load()?);
+        Ok(profile)
+    }
+
+    /// Replace this profile's thresholds if the user set their own.
+    pub fn apply_config(&mut self, config: &crate::common::config::Config) {
+        if config.use_custom_thresholds {
+            self.thresholds.stale_days = config.stale_days;
+            self.thresholds.large_file_mb = config.large_file_threshold_mb;
+        }
+    }
+
     /// Check if dev project scanning is enabled
     pub fn includes_dev_projects(&self) -> bool {
         self.targets.dev.node_modules_stale || self.targets.dev.venv
@@ -238,7 +268,10 @@ impl Profile {
     /// Get the list of scan targets enabled by this profile (incl. valid custom rules).
     pub fn enabled_targets(&self) -> Vec<ScanTarget> {
         let all = targets::all_targets();
-        let mut enabled: Vec<ScanTarget> = all.into_iter().filter(|t| self.is_target_enabled(t)).collect();
+        let mut enabled: Vec<ScanTarget> = all
+            .into_iter()
+            .filter(|t| self.is_target_enabled(t))
+            .collect();
         for rule in &self.rules {
             let problems = rule.validate();
             if problems.is_empty() {
@@ -322,14 +355,15 @@ impl Profile {
 
         // Add user profiles
         if let Ok(entries) = std::fs::read_dir(crate::common::config::Config::profiles_dir()) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                if let Some(name) = entry.path().file_stem() {
-                    let name = name.to_string_lossy().to_string();
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-            }
+            let mut custom: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+                .filter_map(|p| Some(p.file_stem()?.to_string_lossy().to_string()))
+                .filter(|n| !n.starts_with('.') && builtin_profile(n).is_none())
+                .collect();
+            custom.sort();
+            names.extend(custom);
         }
 
         names
@@ -484,5 +518,34 @@ fn builtin_profile(name: &str) -> Option<Profile> {
         }),
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::config::Config;
+
+    #[test]
+    fn profile_names_cannot_escape_the_profiles_folder() {
+        for bad in ["", "../config", "/etc/passwd", ".hidden", "a/b"] {
+            assert!(Profile::load(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn config_overrides_thresholds_only_when_asked() {
+        let mut config = Config {
+            stale_days: 77,
+            large_file_threshold_mb: 42,
+            ..Default::default()
+        };
+        let mut p = Profile::load("deep").unwrap();
+        p.apply_config(&config);
+        assert_eq!(p.thresholds.stale_days, 14);
+        config.use_custom_thresholds = true;
+        p.apply_config(&config);
+        assert_eq!(p.thresholds.stale_days, 77);
+        assert_eq!(p.large_file_threshold(), Some(42 * 1024 * 1024));
     }
 }
