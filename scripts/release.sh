@@ -1,46 +1,32 @@
 #!/bin/bash
-set -e
+# Prepare a release: check that everything is committed and green, then tag it.
+# Pushing the tag makes GitHub Actions build and publish the DMG and CLI archives.
+#
+# Usage: bump the version in Cargo.toml, describe it in CHANGES.md, commit, then
+#   ./scripts/release.sh
 
-# TidyMac Release Script
-# Usage: ./release.sh [version]
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
-VERSION=${1:-"1.0.0"}
-APP_NAME="TidyMac"
-BUNDLE_ID="com.tidymac.app"
-DEVELOPER_ID="Developer ID Application: Jeeva Krishnasamy (XXXXXXXXXX)"
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+TAG="v$VERSION"
 
-echo "🚀 Starting release process for TidyMac v$VERSION..."
+if [ -n "$(git status --porcelain)" ]; then
+    echo "❌ Commit your changes first."
+    exit 1
+fi
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+    echo "❌ $TAG exists already. Raise the version in Cargo.toml."
+    exit 1
+fi
+if ! grep -q "^# TidyMac $VERSION" CHANGES.md; then
+    echo "❌ CHANGES.md has no section for $VERSION."
+    exit 1
+fi
 
-# 1. Build Rust Core (Universal Binary)
-echo "📦 Building Rust core..."
-cargo build --release --target x86_64-apple-darwin
-cargo build --release --target aarch64-apple-darwin
-lipo -create \
-  target/x86_64-apple-darwin/release/libtidymac.dylib \
-  target/aarch64-apple-darwin/release/libtidymac.dylib \
-  -output target/release/libtidymac.dylib
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 
-# 2. Build SwiftUI App
-echo "🏗️ Building SwiftUI app..."
-xcodebuild -project TidyMac.xcodeproj \
-           -scheme TidyMac \
-           -configuration Release \
-           -archivePath build/TidyMac.xcarchive \
-           archive
-
-# 3. Export and Sign
-echo "🖋️ Signing app bundle..."
-xcodebuild -exportArchive \
-           -archivePath build/TidyMac.xcarchive \
-           -exportOptionsPlist exportOptions.plist \
-           -exportPath build/dist
-
-# 4. Notarize
-echo "🛡️ Notarizing..."
-# xcrun notarytool submit build/dist/TidyMac.dmg --apple-id ... --password ... --team-id ... --wait
-
-# 5. Generate Sparkle Appcast
-echo "✨ Generating Sparkle appcast..."
-# bin/generate_appcast build/dist
-
-echo "✅ Done! Release ready in build/dist/"
+git tag -a "$TAG" -m "TidyMac $VERSION"
+echo "✅ Tagged $TAG. Publish it with: git push origin $TAG"

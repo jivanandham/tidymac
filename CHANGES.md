@@ -1,3 +1,48 @@
+# TidyMac 1.2.0
+
+## New app interface
+- Every page has the same header, loading, empty and error states. Errors are shown
+  where they happen instead of being swallowed, and a failed refresh keeps the old data.
+- Overview: a storage bar that adds up to what the disk really holds, the undo area,
+  and the way into a scan. The made-up "health score" is gone.
+- Scan: live progress with the amount found so far, search, sorting, custom profiles.
+- Sidebar in sections with badges; pages on ⌘1…⌘0, refresh on ⌘R, a "Go" menu.
+- Undo straight from the result of a clean. Partly failed undos say what is left.
+- Real app icons, "least recently opened" sorting, breadcrumbs in the disk map.
+- Docker can be cleaned from the app. Startup items whose program is gone are flagged,
+  and items only an administrator can change no longer show a switch that fails.
+- Settings really apply: limits, undo window, exclusions and default profile are saved
+  to `~/.tidymac/config.toml`, which the CLI and scheduled reports share.
+
+## Behaviour changes
+- `docker --prune` keeps volumes. Add `--volumes` to delete unused ones too.
+- The app deletes cleans whose undo window is over when it opens, as the interface always
+  said it did. Turn off with `auto_purge_expired = false` or in Settings › Cleaning.
+- A config file that can't be read stops a scan with an error, so that exclusions are
+  never silently ignored.
+- `--profile` defaults to `default_profile` from the config.
+
+## Fixes
+- Cancelling a scan made every later measurement (disk map, app sizes) return almost
+  nothing until restart.
+- An undo that could only put back some files marked the session as restored; the
+  remaining files were lost at the next purge.
+- A crash during a clean could leave moved files out of the undo list.
+- `purge --session ../..` could leave the staging folder.
+- Exclusions were ignored for node_modules, virtual environments and large files.
+- `tidymac viz` crashed when nothing could be measured.
+- `--format json` printed text mixed into the JSON for ten commands.
+- Turning on a schedule reported success when launchd had refused it.
+- Volumes were reported as reclaimable Docker space.
+- `config set` accepted any value; it now validates.
+
+## Under the hood
+- Startup items need one `launchctl` call per domain instead of one per item; Docker
+  one instead of five; storage categories are measured in parallel.
+- CI compiles and tests the Swift app on every push and uploads the DMG. Formatting and
+  Clippy really fail the build now. Releases include CLI archives for `install.sh`.
+- A test compares the Rust exports, both C headers and the Swift declarations.
+
 # TidyMac 1.1.0 — safety rework and new features
 
 ## Critical fixes (could delete the wrong data)
@@ -52,8 +97,3 @@
 - Duplicates in the GUI with keep-one-copy removal; `tidymac dup --remove`.
 - Scheduled dry-run reports via launchd — `tidymac schedule …`.
 - Menu bar extra; privacy clean and "empty undo area" in the GUI.
-
-## Known gaps
-- Settings sliders for stale days / retention are stored by the GUI but not yet
-  written to `~/.tidymac/config.toml` (use `tidymac config set`).
-- None of this was compiled where it was written — run the checks below.

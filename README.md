@@ -128,16 +128,17 @@ TidyMac provides a high-performance native macOS interface connected directly to
 
 | View | Purpose |
 | :--- | :--- |
-| 📊 **Dashboard** | Storage overview, quick stats, and one-click maintenance triggers |
-| 🔍 **Scan & Clean** | Categorized review of system, developer, and application caches with per-item toggles |
+| 📊 **Overview** | What fills the disk, what can be cleaned, and what the undo area still holds |
+| 🔍 **Scan & Clean** | Live progress, search and sort, and per-file review of system, developer and app caches |
 | 🗺️ **Disk Map** | Interactive APFS-aware squarified treemap with drill-down exploration |
 | 👥 **Duplicates** | 4-pass duplicate scanner with perceptual image similarity matching |
 | 📱 **App Uninstaller** | Comprehensive application footprint review and clean uninstaller |
 | 🧩 **Leftovers** | Detect and reclaim residue from previously uninstalled applications |
-| 🐳 **Docker** | Safe daemon-integrated disk usage audit and pruning |
+| 🐳 **Docker** | Usage by images, containers, volumes and build cache, and cleaning that keeps volumes unless you ask |
 | 🔒 **Privacy** | Cookie, local storage, history, and cache cleaner for 8 major browsers |
+| ⚡ **Startup Items** | Launch agents and daemons, including those whose program is gone |
 | 📜 **History & Undo** | Review prior cleaning sessions with instant single-click restoration |
-| ⚙️ **Settings** | Safety thresholds, custom profiles, scheduled runs, and exclusion lists |
+| ⚙️ **Settings** | Limits, undo window, exclusions, scheduled reports; shared with the CLI |
 
 ---
 
@@ -154,7 +155,7 @@ tidymac scan --profile developer
 # Deep scan with individual file paths
 tidymac scan --profile deep --detailed
 
-# Output raw JSON for automation or scripting
+# Valid JSON on stdout, for every command
 tidymac scan --format json
 ```
 
@@ -225,7 +226,7 @@ tidymac apps orphans --clean com.example.oldapp
 # Scan browser privacy data across 8 major browsers
 tidymac privacy scan
 
-# Preview privacy data cleanup (cookies, cache, history, trackers)
+# Preview privacy data cleanup (browser and app cookies, caches; history is never touched)
 tidymac privacy clean --dry-run
 ```
 *Supported browsers: Chrome, Safari, Firefox, Arc, Brave, Edge, Opera, and Vivaldi.*
@@ -241,8 +242,33 @@ tidymac schedule status
 # Remove scheduled background runs
 tidymac schedule remove
 
-# Purge expired items from the 7-day staging area
+# Free the space of cleans whose undo window is over
 tidymac purge --expired
+```
+
+---
+
+### 🐳 Docker
+```bash
+# What Docker stores, and what can go
+tidymac docker
+
+# Remove stopped containers, dangling images and build cache (volumes are kept)
+tidymac docker --prune
+
+# Also remove unused volumes. Their data is lost for good.
+tidymac docker --prune --volumes
+```
+
+### ⚙️ Configuration
+Stored in `~/.tidymac/config.toml` and used by the app, the CLI and scheduled reports alike.
+```bash
+tidymac config show
+tidymac config set default_profile developer
+tidymac config set staging_retention_days 14
+tidymac config set stale_days 60                  # overrides every profile's own limit
+tidymac config set use_custom_thresholds false    # back to the profiles' limits
+tidymac config set auto_purge_expired false       # keep expired cleans until you purge them
 ```
 
 ---

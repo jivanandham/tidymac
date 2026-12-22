@@ -133,6 +133,13 @@ cp "$SWIFT_BIN" "$APP_BUNDLE/Contents/MacOS/TidyMacApp"
 # Copy Info.plist
 cp "$APP_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
+# Cargo.toml is the one place the version is maintained: 1.2.3 -> build 10203
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$PROJECT_DIR/Cargo.toml" | head -1)
+BUILD_NUMBER=$(echo "$VERSION" | awk -F. '{ printf "%d", $1 * 10000 + $2 * 100 + $3 }')
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
+    -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP_BUNDLE/Contents/Info.plist"
+echo "   Version $VERSION ($BUILD_NUMBER)"
+
 # Copy dylib into Frameworks
 cp "$DYLIB_SRC" "$APP_BUNDLE/Contents/Frameworks/libtidymac.dylib"
 
