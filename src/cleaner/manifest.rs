@@ -271,8 +271,35 @@ impl CleanManifest {
         if !manifest.complete {
             manifest.recover_from_journal();
         }
+        manifest.reopen_if_files_remain();
 
         Ok(manifest)
+    }
+
+    /// Up to 1.1 an undo that put back only some files still marked the session as
+    /// restored. What it left behind is the user's only copy: make it undoable again,
+    /// without an expiry date, so that no automatic purge can delete it.
+    fn reopen_if_files_remain(&mut self) {
+        if !self.restored {
+            return;
+        }
+        let left: Vec<ManifestItem> = self
+            .items
+            .iter()
+            .filter(|i| {
+                i.staged_path
+                    .as_ref()
+                    .is_some_and(|p| std::fs::symlink_metadata(p).is_ok())
+            })
+            .cloned()
+            .collect();
+        if !left.is_empty() {
+            self.total_bytes = left.iter().map(|i| i.size_bytes).sum();
+            self.total_files = left.len();
+            self.items = left;
+            self.restored = false;
+            self.expires_at = None;
+        }
     }
 
     /// Merge journal entries that aren't in the manifest yet (after a crash).

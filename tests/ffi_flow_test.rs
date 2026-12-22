@@ -77,6 +77,22 @@ fn scan_delete_undo_and_settings() {
     assert_eq!(again["remaining"], 0, "{again}");
     assert_eq!(fs::metadata(&a).unwrap().len(), 30_000);
 
+    // A 1.1 session marked as restored although a file is still staged is reopened,
+    // and doesn't expire.
+    let c_file = home.join("Documents/c.bin");
+    write(&c_file, 5_000);
+    let request = json!({ "paths": [&c_file], "mode": "soft", "label": "test" });
+    let deleted = take(tidymac_delete_paths(c(&request.to_string()).as_ptr()));
+    let old = deleted["session_id"].as_str().unwrap().to_string();
+    let mut manifest = CleanManifest::load_from_session(&old).unwrap();
+    manifest.expires_at = Some(chrono::Utc::now() - chrono::Duration::days(30));
+    manifest.mark_restored().unwrap();
+    let reopened = CleanManifest::load_from_session(&old).unwrap();
+    assert!(!reopened.restored && !reopened.is_expired());
+    let undo = take(tidymac_undo_session(c(&old).as_ptr()));
+    assert_eq!(undo["remaining"], 0, "{undo}");
+    assert!(c_file.exists());
+
     // Session ids are never paths. Checked on the validator, which deletes nothing.
     for bad in ["../../Documents", "..", "/", "", "a/b"] {
         assert!(CleanManifest::session_dir(bad).is_err(), "{bad:?}");

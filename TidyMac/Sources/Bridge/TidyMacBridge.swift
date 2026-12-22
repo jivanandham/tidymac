@@ -861,7 +861,8 @@ struct UndoSession: Identifiable {
     let restored: Bool
     let isExpired: Bool
 
-    var canUndo: Bool { mode == "soft_delete" && !restored && !isExpired }
+    /// Also after the undo window, as long as the files haven't been deleted.
+    var canUndo: Bool { mode == "soft_delete" && !restored && stagedSize > 0 }
 
     init?(from dict: [String: Any]) {
         guard let sid = dict["session_id"] as? String else { return nil }

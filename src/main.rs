@@ -648,6 +648,9 @@ fn cmd_docker(cli: &Cli, prune: bool, volumes: bool, dry_run: bool, yes: bool) -
     if prune {
         require_yes(cli, yes)?;
     }
+    if is_json(cli) && !docker::is_docker_running() {
+        anyhow::bail!("Docker is not running");
+    }
 
     if !docker::is_docker_installed() {
         println!("  Docker is not installed on this system.");
