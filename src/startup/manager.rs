@@ -158,14 +158,20 @@ pub fn disable_item(item: &StartupItem) -> Result<String> {
         StartupKind::UserLaunchAgent => {
             // Use launchctl to disable
             let status = std::process::Command::new("launchctl")
-                .args(["disable", &format!("{}/{}", crate::common::sys::gui_domain(), item.label)])
+                .args([
+                    "disable",
+                    &format!("{}/{}", crate::common::sys::gui_domain(), item.label),
+                ])
                 .status()
                 .context("Failed to run launchctl")?;
 
             if status.success() {
                 // Also unload if loaded
                 let _ = std::process::Command::new("launchctl")
-                    .args(["bootout", &format!("{}/{}", crate::common::sys::gui_domain(), item.label)])
+                    .args([
+                        "bootout",
+                        &format!("{}/{}", crate::common::sys::gui_domain(), item.label),
+                    ])
                     .status();
 
                 Ok(format!("Disabled '{}'", item.label))
@@ -191,14 +197,21 @@ pub fn enable_item(item: &StartupItem) -> Result<String> {
     match item.kind {
         StartupKind::UserLaunchAgent => {
             let status = std::process::Command::new("launchctl")
-                .args(["enable", &format!("{}/{}", crate::common::sys::gui_domain(), item.label)])
+                .args([
+                    "enable",
+                    &format!("{}/{}", crate::common::sys::gui_domain(), item.label),
+                ])
                 .status()
                 .context("Failed to run launchctl")?;
 
             if status.success() {
                 // Also bootstrap (load) the service
                 let _ = std::process::Command::new("launchctl")
-                    .args(["bootstrap", &crate::common::sys::gui_domain(), &item.path.display().to_string()])
+                    .args([
+                        "bootstrap",
+                        &crate::common::sys::gui_domain(),
+                        &item.path.display().to_string(),
+                    ])
                     .status();
 
                 Ok(format!("Enabled '{}'", item.label))
@@ -219,13 +232,18 @@ pub fn find_item_by_name<'a>(items: &'a [StartupItem], name: &str) -> Vec<&'a St
         return vec![exact];
     }
     let lower = name.to_lowercase();
-    let exact_names: Vec<&StartupItem> = items.iter().filter(|i| i.name.to_lowercase() == lower).collect();
+    let exact_names: Vec<&StartupItem> = items
+        .iter()
+        .filter(|i| i.name.to_lowercase() == lower)
+        .collect();
     if !exact_names.is_empty() {
         return exact_names;
     }
     items
         .iter()
-        .filter(|i| i.name.to_lowercase().contains(&lower) || i.label.to_lowercase().contains(&lower))
+        .filter(|i| {
+            i.name.to_lowercase().contains(&lower) || i.label.to_lowercase().contains(&lower)
+        })
         .collect()
 }
 

@@ -49,7 +49,10 @@ pub fn clean_privacy(report: &PrivacyReport, opts: &PrivacyCleanOptions) -> Resu
                 if browser_running {
                     skipped.push(SkippedEntry {
                         path: p.clone(),
-                        reason: format!("{} is running — quit it to clean its {}", profile.browser, what),
+                        reason: format!(
+                            "{} is running — quit it to clean its {}",
+                            profile.browser, what
+                        ),
                     });
                 } else {
                     requests.push(DeleteRequest {

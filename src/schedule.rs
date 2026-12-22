@@ -98,7 +98,9 @@ fn status_path() -> PathBuf {
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Generate the launchd plist.
@@ -143,7 +145,11 @@ pub fn generate_plist(binary: &Path, profile: &str, interval: Interval) -> Strin
 
 /// Install (or replace) the scheduled report and load it with launchd.
 /// `binary` is the `tidymac` CLI to run (defaults to the current executable).
-pub fn install(profile: &str, interval: Interval, binary: Option<PathBuf>) -> Result<ScheduleStatus> {
+pub fn install(
+    profile: &str,
+    interval: Interval,
+    binary: Option<PathBuf>,
+) -> Result<ScheduleStatus> {
     crate::profiles::loader::Profile::load(profile)?; // validate the name
     let binary = match binary {
         Some(b) => b,
@@ -170,7 +176,10 @@ pub fn install(profile: &str, interval: Interval, binary: Option<PathBuf>) -> Re
         .output()
         .context("Failed to run launchctl")?;
     if !out.status.success() {
-        tracing::warn!("launchctl bootstrap: {}", String::from_utf8_lossy(&out.stderr));
+        tracing::warn!(
+            "launchctl bootstrap: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     let status = ScheduleStatus {
@@ -234,7 +243,10 @@ pub fn write_report(profile_name: &str) -> Result<(PathBuf, ReportSummary)> {
 
     let dir = reports_dir();
     std::fs::create_dir_all(&dir)?;
-    let file = dir.join(format!("report-{}.json", summary.timestamp.format("%Y-%m-%dT%H-%M-%S")));
+    let file = dir.join(format!(
+        "report-{}.json",
+        summary.timestamp.format("%Y-%m-%dT%H-%M-%S")
+    ));
     let json = serde_json::to_string_pretty(&summary)?;
     std::fs::write(&file, &json)?;
     std::fs::write(dir.join("latest.json"), &json)?;
@@ -271,7 +283,11 @@ mod tests {
 
     #[test]
     fn plist_contains_profile_and_schedule() {
-        let p = generate_plist(Path::new("/usr/local/bin/tidymac"), "developer", Interval::Weekly);
+        let p = generate_plist(
+            Path::new("/usr/local/bin/tidymac"),
+            "developer",
+            Interval::Weekly,
+        );
         assert!(p.contains("<string>developer</string>"));
         assert!(p.contains("<key>Weekday</key>"));
         assert!(p.contains("<string>report</string>"));

@@ -207,7 +207,9 @@ pub struct ScanItem {
 impl ScanItem {
     /// Is there anything this item could actually clean?
     pub fn is_cleanable(&self) -> bool {
-        !self.review_only && !self.from_cache && (self.tool_action.is_some() || !self.files.is_empty())
+        !self.review_only
+            && !self.from_cache
+            && (self.tool_action.is_some() || !self.files.is_empty())
     }
 }
 

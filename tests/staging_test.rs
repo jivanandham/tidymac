@@ -250,7 +250,9 @@ fn test_requests_use_entries_never_the_root() {
     let (requests, _, _) = tidymac::cleaner::engine::requests_for(&[item], &[]);
     assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|r| r.path != dir.path()));
-    assert!(requests.iter().all(|r| r.roots == vec![dir.path().to_path_buf()]));
+    assert!(requests
+        .iter()
+        .all(|r| r.roots == vec![dir.path().to_path_buf()]));
 }
 
 #[test]

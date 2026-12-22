@@ -30,7 +30,10 @@ impl RunningApps {
     /// Take a snapshot of currently running apps.
     pub fn snapshot() -> Self {
         let mut apps = Self::default();
-        let output = match std::process::Command::new("ps").args(["-axo", "comm="]).output() {
+        let output = match std::process::Command::new("ps")
+            .args(["-axo", "comm="])
+            .output()
+        {
             Ok(o) => o,
             Err(_) => return apps,
         };
@@ -109,7 +112,10 @@ impl RunningApps {
                 return Some(self.labels.get(&c).cloned().unwrap_or(c));
             }
             for id in &self.bundle_ids {
-                if c.len() > id.len() && c.starts_with(id.as_str()) && c.as_bytes()[id.len()] == b'.' {
+                if c.len() > id.len()
+                    && c.starts_with(id.as_str())
+                    && c.as_bytes()[id.len()] == b'.'
+                {
                     return Some(self.labels.get(id).cloned().unwrap_or_else(|| id.clone()));
                 }
             }
@@ -137,11 +143,15 @@ mod tests {
             .owner_running(Path::new("/Users/x/Library/Caches/com.google.Chrome"))
             .is_some());
         assert!(r
-            .owner_running(Path::new("/Users/x/Library/Saved Application State/com.google.Chrome.savedState"))
+            .owner_running(Path::new(
+                "/Users/x/Library/Saved Application State/com.google.Chrome.savedState"
+            ))
             .is_some());
         // a different app whose id merely contains the running id's text
         assert!(r
-            .owner_running(Path::new("/Users/x/Library/Caches/com.google.ChromeHelperX"))
+            .owner_running(Path::new(
+                "/Users/x/Library/Caches/com.google.ChromeHelperX"
+            ))
             .is_none());
         assert!(r
             .owner_running(Path::new("/Users/x/Library/Caches/com.other.app"))

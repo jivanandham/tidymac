@@ -91,7 +91,11 @@ pub fn brew_zap_files(app_path: &Path) -> Option<(String, Vec<AssociatedFile>)> 
         if !installs_app {
             continue;
         }
-        let token = cask.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        let token = cask
+            .get("token")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
         let mut paths: Vec<String> = Vec::new();
         for a in artifacts {
             if let Some(zaps) = a.get("zap").and_then(|z| z.as_array()) {
@@ -99,9 +103,8 @@ pub fn brew_zap_files(app_path: &Path) -> Option<(String, Vec<AssociatedFile>)> 
                     for key in ["trash", "delete", "rmdir"] {
                         match z.get(key) {
                             Some(serde_json::Value::String(s)) => paths.push(s.clone()),
-                            Some(serde_json::Value::Array(arr)) => {
-                                paths.extend(arr.iter().filter_map(|x| x.as_str().map(String::from)))
-                            }
+                            Some(serde_json::Value::Array(arr)) => paths
+                                .extend(arr.iter().filter_map(|x| x.as_str().map(String::from))),
                             _ => {}
                         }
                     }

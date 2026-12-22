@@ -51,7 +51,8 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         search.push(home.join("go/bin"));
         search.push(home.join(".docker/bin"));
     }
-    search.into_iter()
+    search
+        .into_iter()
         .map(|d| d.join(name))
         .find(|p| p.is_file())
 }

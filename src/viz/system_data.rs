@@ -84,7 +84,12 @@ pub fn explain() -> SystemDataReport {
     let snapshots = local_snapshots();
     let mut entries = Vec::new();
 
-    let mut push = |name: &str, desc: &str, path: Option<PathBuf>, size: Option<u64>, clean: bool, advice: &str| {
+    let mut push = |name: &str,
+                    desc: &str,
+                    path: Option<PathBuf>,
+                    size: Option<u64>,
+                    clean: bool,
+                    advice: &str| {
         entries.push(SystemDataEntry {
             name: name.into(),
             description: desc.into(),
@@ -182,8 +187,13 @@ pub fn explain() -> SystemDataReport {
     let mut notes = vec![
         "On macOS 27 and later, purgeable space is counted as System Data and not as available space.".to_string(),
     ];
-    if entries.iter().any(|e| e.size.is_none() && e.path.is_some() && e.path.as_ref().map(|p| p.exists()).unwrap_or(false)) {
-        notes.push("Some folders couldn't be measured — grant TidyMac Full Disk Access to see them.".to_string());
+    if entries.iter().any(|e| {
+        e.size.is_none() && e.path.is_some() && e.path.as_ref().map(|p| p.exists()).unwrap_or(false)
+    }) {
+        notes.push(
+            "Some folders couldn't be measured — grant TidyMac Full Disk Access to see them."
+                .to_string(),
+        );
     }
 
     SystemDataReport {

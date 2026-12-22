@@ -64,6 +64,10 @@ crate-type = ["lib", "cdylib"]
 name = "tidymac"
 path = "src/main.rs"
 
+[lints.clippy]
+# `sort_by(|a, b| b.size.cmp(&a.size))` reads better than sort_by_key(Reverse(..)).
+unnecessary_sort_by = "allow"
+
 [profile.release]
 opt-level = 3
 lto = true

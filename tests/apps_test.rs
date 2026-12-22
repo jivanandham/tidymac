@@ -1,8 +1,5 @@
 //! Integration tests for the apps detector module.
 
-use std::fs;
-use tempfile::TempDir;
-
 // ─── Tests for AppSource ──────────────────────────────────────────────────────
 
 #[test]

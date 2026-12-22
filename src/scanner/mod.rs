@@ -57,7 +57,8 @@ pub fn run_scan_with_cache(
         ScanCache::new(profile_name)
     };
 
-    let total_steps = 1 + if include_dev_projects { 2 } else { 0 } + large_file_threshold.map(|_| 1).unwrap_or(0);
+    let total_steps =
+        1 + if include_dev_projects { 2 } else { 0 } + large_file_threshold.map(|_| 1).unwrap_or(0);
     let pb = if show_progress {
         let pb = ProgressBar::new(total_steps as u64);
         pb.set_style(
@@ -77,7 +78,10 @@ pub fn run_scan_with_cache(
 
     // Every target's roots are "claimed": another target never counts them again.
     let mut claimed: Vec<String> = Vec::new();
-    for t in crate::scanner::targets::all_targets().iter().chain(targets.iter()) {
+    for t in crate::scanner::targets::all_targets()
+        .iter()
+        .chain(targets.iter())
+    {
         for r in walker::expand_paths(&t.paths) {
             claimed.push(r.to_string_lossy().to_lowercase());
         }
@@ -215,7 +219,9 @@ pub fn run_scan_with_cache(
         anyhow::bail!("Scan cancelled");
     }
 
-    results.items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    results
+        .items
+        .sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
     results.recalculate();
     results.duration_secs = start.elapsed().as_secs_f64();
 

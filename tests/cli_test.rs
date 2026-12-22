@@ -268,5 +268,8 @@ fn test_apps_remove_requires_exact_match() {
         .args(["apps", "remove", "a", "--dry-run"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("doesn't identify a single app").or(predicate::str::contains("No app found")));
+        .stdout(
+            predicate::str::contains("doesn't identify a single app")
+                .or(predicate::str::contains("No app found")),
+        );
 }

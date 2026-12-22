@@ -233,8 +233,10 @@ mod tests {
 
     #[test]
     fn test_config_migration() {
-        let mut config = Config::default();
-        config.version = 0;
+        let mut config = Config {
+            version: 0,
+            ..Default::default()
+        };
         assert!(config.migrate());
         assert_eq!(config.version, 1);
     }

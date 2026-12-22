@@ -95,7 +95,7 @@ pub fn find_duplicates(config: &DupConfig) -> Result<DupResults> {
     );
     let mut quick_candidates: Vec<Vec<PathBuf>> = Vec::new();
 
-    for (_size, paths) in &size_groups {
+    for paths in size_groups.values() {
         let quick_groups = hasher::group_by_quick_hash(paths);
         for (_hash, group) in quick_groups {
             quick_candidates.push(group);

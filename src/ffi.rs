@@ -9,6 +9,11 @@
 //! only entries from that scan (minus any the user unticked). Nothing is
 //! re-scanned behind the user's back, and an empty selection removes nothing.
 
+// The exported functions take raw C strings by design. Marking them `unsafe`
+// would not change the C ABI; the contract (null or a valid NUL-terminated
+// string) is documented in ffi/tidymac.h and nulls are handled in `arg`.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
@@ -59,7 +64,9 @@ macro_rules! ffi_safe {
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 fn to_c_string(s: &str) -> *mut c_char {
-    CString::new(s.replace('\0', "")).unwrap_or_default().into_raw()
+    CString::new(s.replace('\0', ""))
+        .unwrap_or_default()
+        .into_raw()
 }
 
 fn json_to_c<T: serde::Serialize>(val: &T) -> *mut c_char {
@@ -79,7 +86,10 @@ fn arg(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         None
     } else {
-        unsafe { CStr::from_ptr(ptr) }.to_str().ok().map(|s| s.to_string())
+        unsafe { CStr::from_ptr(ptr) }
+            .to_str()
+            .ok()
+            .map(|s| s.to_string())
     }
 }
 
@@ -99,7 +109,11 @@ fn mode_from(s: Option<&str>) -> CleanMode {
 fn strings(v: &serde_json::Value, key: &str) -> Vec<String> {
     v.get(key)
         .and_then(|x| x.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -263,16 +277,29 @@ pub extern "C" fn tidymac_clean(
             Some(v) => v,
             None => return error_c("Nothing selected"),
         };
-        let (scan_id, item_keys, exclude_paths): (Option<String>, Vec<serde_json::Value>, Vec<PathBuf>) =
-            match &selection {
-                serde_json::Value::Array(a) => (None, a.clone(), Vec::new()),
-                serde_json::Value::Object(_) => (
-                    selection.get("scan_id").and_then(|s| s.as_str()).map(String::from),
-                    selection.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default(),
-                    strings(&selection, "exclude_paths").into_iter().map(PathBuf::from).collect(),
-                ),
-                _ => return error_c("Invalid selection"),
-            };
+        let (scan_id, item_keys, exclude_paths): (
+            Option<String>,
+            Vec<serde_json::Value>,
+            Vec<PathBuf>,
+        ) = match &selection {
+            serde_json::Value::Array(a) => (None, a.clone(), Vec::new()),
+            serde_json::Value::Object(_) => (
+                selection
+                    .get("scan_id")
+                    .and_then(|s| s.as_str())
+                    .map(String::from),
+                selection
+                    .get("items")
+                    .and_then(|i| i.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+                strings(&selection, "exclude_paths")
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+            ),
+            _ => return error_c("Invalid selection"),
+        };
         if item_keys.is_empty() {
             return error_c("Nothing selected");
         }
@@ -347,7 +374,10 @@ pub extern "C" fn tidymac_delete_paths(request_json: *const c_char) -> *mut c_ch
             return error_c("Nothing selected");
         }
         let mode = mode_from(req.get("mode").and_then(|m| m.as_str()));
-        let label = req.get("label").and_then(|l| l.as_str()).unwrap_or("manual");
+        let label = req
+            .get("label")
+            .and_then(|l| l.as_str())
+            .unwrap_or("manual");
         let requests: Vec<DeleteRequest> = paths
             .into_iter()
             .map(|p| {
@@ -409,7 +439,11 @@ pub extern "C" fn tidymac_disk_usage() -> *mut c_char {
 
 /// Build a disk map rooted at `path` (default: home). Returns a JSON tree.
 #[no_mangle]
-pub extern "C" fn tidymac_disk_tree(path: *const c_char, max_depth: u32, max_children: u32) -> *mut c_char {
+pub extern "C" fn tidymac_disk_tree(
+    path: *const c_char,
+    max_depth: u32,
+    max_children: u32,
+) -> *mut c_char {
     ffi_safe!({
         CANCEL_FLAG.store(false, Ordering::Relaxed);
         let root = arg(path)
@@ -489,7 +523,10 @@ fn resolve_for_ffi(query: &str) -> Result<crate::apps::InstalledApp, String> {
         crate::apps::AppLookup::Ambiguous(list) => Err(format!(
             "Several apps are named '{}'. Use the bundle id: {}",
             query,
-            list.iter().filter_map(|a| a.bundle_id.clone()).collect::<Vec<_>>().join(", ")
+            list.iter()
+                .filter_map(|a| a.bundle_id.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
         crate::apps::AppLookup::NotFound(_) => Err(format!("No app found for '{}'", query)),
     }
@@ -556,7 +593,11 @@ pub extern "C" fn tidymac_app_uninstall(request_json: *const c_char) -> *mut c_c
             Err(e) => return error_c(&e),
         };
         let flag = |k: &str| req.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-        let extra = if req.get("include_brew_zap").and_then(|v| v.as_bool()).unwrap_or(true) {
+        let extra = if req
+            .get("include_brew_zap")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+        {
             crate::apps::receipts::brew_zap_files(&app.path)
                 .map(|(_, f)| f)
                 .unwrap_or_default()
@@ -569,9 +610,12 @@ pub extern "C" fn tidymac_app_uninstall(request_json: *const c_char) -> *mut c_c
             regenerable_only: false,
             include_name_matches: flag("include_name_matches"),
             extra,
-            only_paths: req
-                .get("only_paths")
-                .map(|_| strings(&req, "only_paths").into_iter().map(PathBuf::from).collect()),
+            only_paths: req.get("only_paths").map(|_| {
+                strings(&req, "only_paths")
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect()
+            }),
         };
         match crate::apps::uninstall_app_with(&app, &opts) {
             Ok(r) => json_to_c(&uninstall_json(&r)),
@@ -626,7 +670,10 @@ pub extern "C" fn tidymac_orphans_clean(request_json: *const c_char) -> *mut c_c
             Some(v) => v,
             None => return error_c("Invalid request"),
         };
-        let wanted: Vec<PathBuf> = strings(&req, "paths").into_iter().map(PathBuf::from).collect();
+        let wanted: Vec<PathBuf> = strings(&req, "paths")
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
         if wanted.is_empty() {
             return error_c("Nothing selected");
         }
@@ -647,7 +694,10 @@ pub extern "C" fn tidymac_orphans_clean(request_json: *const c_char) -> *mut c_c
                 }
             }
         }
-        let opts = DeleteOptions::new(mode_from(req.get("mode").and_then(|m| m.as_str())), "orphans");
+        let opts = DeleteOptions::new(
+            mode_from(req.get("mode").and_then(|m| m.as_str())),
+            "orphans",
+        );
         match crate::cleaner::execute(requests, Vec::new(), &opts) {
             Ok(r) => json_to_c(&clean_report_json(&r)),
             Err(e) => error_c(&e.to_string()),
@@ -674,7 +724,10 @@ pub extern "C" fn tidymac_duplicates(request_json: *const c_char) -> *mut c_char
         let config = crate::duplicates::DupConfig {
             root,
             min_size: req.get("min_size").and_then(|v| v.as_u64()).unwrap_or(1024),
-            perceptual: req.get("perceptual").and_then(|v| v.as_bool()).unwrap_or(false),
+            perceptual: req
+                .get("perceptual")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             threshold: req.get("threshold").and_then(|v| v.as_f64()).unwrap_or(0.9),
             show_progress: false,
         };
@@ -960,14 +1013,22 @@ pub extern "C" fn tidymac_schedule_install(request_json: *const c_char) -> *mut 
             Some(v) => v,
             None => return error_c("Invalid request"),
         };
-        let profile = req.get("profile").and_then(|p| p.as_str()).unwrap_or("quick");
+        let profile = req
+            .get("profile")
+            .and_then(|p| p.as_str())
+            .unwrap_or("quick");
         let interval = match crate::schedule::Interval::parse(
-            req.get("interval").and_then(|i| i.as_str()).unwrap_or("weekly"),
+            req.get("interval")
+                .and_then(|i| i.as_str())
+                .unwrap_or("weekly"),
         ) {
             Some(i) => i,
             None => return error_c("interval must be daily, weekly or monthly"),
         };
-        let binary = req.get("binary").and_then(|b| b.as_str()).map(PathBuf::from);
+        let binary = req
+            .get("binary")
+            .and_then(|b| b.as_str())
+            .map(PathBuf::from);
         match crate::schedule::install(profile, interval, binary) {
             Ok(s) => json_to_c(&serde_json::json!({
                 "installed": true,

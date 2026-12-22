@@ -14,7 +14,10 @@ pub struct CrossVolume;
 
 impl std::fmt::Display for CrossVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "on a different volume than the staging area — use permanent delete")
+        write!(
+            f,
+            "on a different volume than the staging area — use permanent delete"
+        )
     }
 }
 
@@ -42,8 +45,10 @@ pub fn stage_single_path(original: &Path, staged: &Path) -> Result<()> {
     match std::fs::rename(original, staged) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(EXDEV) => Err(CrossVolume.into()),
-        Err(e) => Err(anyhow::Error::new(e)
-            .context(format!("Failed to move '{}' to staging", original.display()))),
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "Failed to move '{}' to staging",
+            original.display()
+        ))),
     }
 }
 
@@ -90,7 +95,9 @@ pub fn remove_tree(path: &Path) -> Result<()> {
             make_owner_writable(path);
             attempt(path).with_context(|| format!("Failed to remove {}", path.display()))
         }
-        Err(e) => Err(anyhow::Error::new(e).context(format!("Failed to remove {}", path.display()))),
+        Err(e) => {
+            Err(anyhow::Error::new(e).context(format!("Failed to remove {}", path.display())))
+        }
     }
 }
 

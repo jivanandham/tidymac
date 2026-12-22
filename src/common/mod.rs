@@ -6,5 +6,4 @@ pub mod observability;
 pub mod permissions;
 pub mod running;
 pub mod safety;
-pub mod scan_cache;
 pub mod sys;

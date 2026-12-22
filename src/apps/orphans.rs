@@ -34,13 +34,19 @@ pub fn looks_like_bundle_id(s: &str) -> bool {
     if !(2..=6).contains(&tld.len()) || !tld.chars().all(|c| c.is_ascii_lowercase()) {
         return false;
     }
-    parts
-        .iter()
-        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    parts.iter().all(|p| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 fn vendor(id: &str) -> String {
-    id.to_lowercase().split('.').take(2).collect::<Vec<_>>().join(".")
+    id.to_lowercase()
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// Bundle identifiers of every app we can find (installed, Spotlight-indexed, running).
@@ -73,7 +79,10 @@ pub fn find_orphans() -> Vec<OrphanGroup> {
 }
 
 /// [`find_orphans`] with an explicit set of known ids (testable).
-pub fn find_orphans_with(installed: &HashSet<String>, running: &crate::common::running::RunningApps) -> Vec<OrphanGroup> {
+pub fn find_orphans_with(
+    installed: &HashSet<String>,
+    running: &crate::common::running::RunningApps,
+) -> Vec<OrphanGroup> {
     let lib = match dirs::home_dir() {
         Some(h) => h.join("Library"),
         None => return Vec::new(),
@@ -88,7 +97,11 @@ pub fn find_orphans_with(installed: &HashSet<String>, running: &crate::common::r
         ("HTTPStorages", AssociatedKind::HttpStorage, ""),
         ("WebKit", AssociatedKind::WebKit, ""),
         ("Logs", AssociatedKind::Logs, ""),
-        ("Saved Application State", AssociatedKind::SavedState, ".savedState"),
+        (
+            "Saved Application State",
+            AssociatedKind::SavedState,
+            ".savedState",
+        ),
         ("Preferences", AssociatedKind::Preferences, ".plist"),
         ("LaunchAgents", AssociatedKind::LaunchAgent, ".plist"),
     ];
@@ -160,7 +173,10 @@ fn is_owned(id: &str, installed: &HashSet<String>) -> bool {
 
 /// Paths of all files in the given groups (for deletion requests).
 pub fn paths_of(groups: &[OrphanGroup]) -> Vec<PathBuf> {
-    groups.iter().flat_map(|g| g.files.iter().map(|f| f.path.clone())).collect()
+    groups
+        .iter()
+        .flat_map(|g| g.files.iter().map(|f| f.path.clone()))
+        .collect()
 }
 
 #[cfg(test)]

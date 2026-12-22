@@ -52,7 +52,10 @@ pub struct LinkTracker(Mutex<HashSet<(u64, u64)>>);
 impl LinkTracker {
     /// Returns true the first time this (device, inode) pair is seen.
     pub fn first_sighting(&self, dev: u64, ino: u64) -> bool {
-        self.0.lock().map(|mut s| s.insert((dev, ino))).unwrap_or(true)
+        self.0
+            .lock()
+            .map(|mut s| s.insert((dev, ino)))
+            .unwrap_or(true)
     }
 }
 
@@ -61,7 +64,12 @@ pub fn cancelled() -> bool {
     CANCEL_FLAG.load(Ordering::Relaxed)
 }
 
-fn file_sizes(path: &Path, md: &std::fs::Metadata, links: &LinkTracker, clone_aware: bool) -> (u64, u64) {
+fn file_sizes(
+    path: &Path,
+    md: &std::fs::Metadata,
+    links: &LinkTracker,
+    clone_aware: bool,
+) -> (u64, u64) {
     if md.nlink() > 1 && !links.first_sighting(md.dev(), md.ino()) {
         return (0, 0);
     }
@@ -186,7 +194,10 @@ impl WalkContext {
     }
 
     fn is_excluded(&self, path: &Path) -> bool {
-        self.config.as_ref().map(|c| c.is_excluded(path)).unwrap_or(false)
+        self.config
+            .as_ref()
+            .map(|c| c.is_excluded(path))
+            .unwrap_or(false)
     }
 }
 
@@ -221,8 +232,13 @@ pub fn walk_target_with(target: &ScanTarget, ctx: &WalkContext) -> ScanItem {
         ..Default::default()
     };
 
-    let own_roots: Vec<String> = roots.iter().map(|r| r.to_string_lossy().to_lowercase()).collect();
-    let min_age = target.min_age_days.map(|d| Duration::from_secs(d as u64 * 86_400));
+    let own_roots: Vec<String> = roots
+        .iter()
+        .map(|r| r.to_string_lossy().to_lowercase())
+        .collect();
+    let min_age = target
+        .min_age_days
+        .map(|d| Duration::from_secs(d as u64 * 86_400));
     let now = SystemTime::now();
     let mut collected: Vec<(FileEntry, u64, usize)> = Vec::new();
 
@@ -278,7 +294,7 @@ pub fn walk_target_with(target: &ScanTarget, ctx: &WalkContext) -> ScanItem {
                             .extension()
                             .map(|e| e.to_string_lossy().to_lowercase())
                             .unwrap_or_default();
-                        if !target.extensions.iter().any(|x| *x == ext) {
+                        if !target.extensions.contains(&ext) {
                             return None;
                         }
                     }
@@ -552,7 +568,9 @@ mod tests {
         let paths = vec!["~/Desktop".to_string()];
         let expanded = expand_paths(&paths);
         assert!(!expanded.is_empty());
-        assert!(expanded.iter().any(|p| p.to_string_lossy().contains("Desktop")));
+        assert!(expanded
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Desktop")));
     }
 
     #[test]
@@ -613,7 +631,7 @@ mod tests {
         std::fs::create_dir_all(nm.join("left-pad/node_modules/inner")).unwrap();
 
         // stale_days = 0 → everything counts as stale
-        let found = find_node_modules(&[root.clone()], 0);
+        let found = find_node_modules(std::slice::from_ref(&root), 0);
         assert_eq!(found.len(), 1, "found: {:?}", found);
         assert_eq!(found[0].path, nm);
 

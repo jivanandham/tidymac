@@ -64,10 +64,16 @@ impl CustomRule {
         let home = dirs::home_dir().unwrap_or_default();
         for raw in &self.paths {
             if !(raw.starts_with("~/") || raw.starts_with(&*home.to_string_lossy())) {
-                problems.push(format!("rule '{}': path '{}' must be inside your home folder", self.name, raw));
+                problems.push(format!(
+                    "rule '{}': path '{}' must be inside your home folder",
+                    self.name, raw
+                ));
             }
             if raw.split('/').any(|c| c == "..") {
-                problems.push(format!("rule '{}': path '{}' may not contain '..'", self.name, raw));
+                problems.push(format!(
+                    "rule '{}': path '{}' may not contain '..'",
+                    self.name, raw
+                ));
             }
         }
         problems
@@ -88,7 +94,11 @@ impl CustomRule {
             min_age_days: self.min_age_days,
             min_size_bytes: self.min_size_mb.map(|mb| mb * 1024 * 1024),
             exclude: self.exclude.clone(),
-            extensions: self.extensions.iter().map(|e| e.trim_start_matches('.').to_lowercase()).collect(),
+            extensions: self
+                .extensions
+                .iter()
+                .map(|e| e.trim_start_matches('.').to_lowercase())
+                .collect(),
             ..Default::default()
         }
     }
@@ -238,7 +248,10 @@ impl Profile {
     /// Get the list of scan targets enabled by this profile (incl. valid custom rules).
     pub fn enabled_targets(&self) -> Vec<ScanTarget> {
         let all = targets::all_targets();
-        let mut enabled: Vec<ScanTarget> = all.into_iter().filter(|t| self.is_target_enabled(t)).collect();
+        let mut enabled: Vec<ScanTarget> = all
+            .into_iter()
+            .filter(|t| self.is_target_enabled(t))
+            .collect();
         for rule in &self.rules {
             let problems = rule.validate();
             if problems.is_empty() {

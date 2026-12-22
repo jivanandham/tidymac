@@ -105,7 +105,12 @@ impl CleanManifest {
         let now = Utc::now();
         // Millisecond timestamp + random suffix: two sessions in the same second
         // can no longer collide and overwrite each other's staging folder.
-        let suffix: String = uuid::Uuid::new_v4().simple().to_string().chars().take(4).collect();
+        let suffix: String = uuid::Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .take(4)
+            .collect();
         let session_id = format!("{}-{}", now.format("%Y-%m-%dT%H-%M-%S-%3f"), suffix);
         let expires_at = if mode == "soft_delete" {
             Some(now + Duration::days(retention_days as i64))

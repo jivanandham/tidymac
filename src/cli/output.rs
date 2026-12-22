@@ -7,7 +7,7 @@ use crate::scanner::targets::{SafetyLevel, ScanItem, ScanResults};
 /// Print scan results in human-readable format
 pub fn print_scan_results(results: &ScanResults, detailed: bool) {
     println!();
-    println!("{}  TidyMac Scan Results", "🧹".to_string());
+    println!("🧹  TidyMac Scan Results");
     println!("{}", "─".repeat(60).dimmed());
     println!(
         "  Scanned in {}  •  {} reclaimable  •  {}",
@@ -19,7 +19,7 @@ pub fn print_scan_results(results: &ScanResults, detailed: bool) {
     println!();
 
     if results.items.is_empty() {
-        println!("  {} Your Mac is already clean!", "✨".to_string());
+        println!("  ✨ Your Mac is already clean!");
         return;
     }
 
@@ -104,13 +104,11 @@ pub fn print_scan_results(results: &ScanResults, detailed: bool) {
     // Summary
     println!("{}", "─".repeat(60).dimmed());
     println!(
-        "  {} Total reclaimable: {}",
-        "💾".to_string(),
+        "  💾 Total reclaimable: {}",
         format_size_colored(results.total_reclaimable)
     );
     println!(
-        "  {} Run {} to clean safely",
-        "💡".to_string(),
+        "  💡 Run {} to clean safely",
         "tidymac clean --profile <name>".cyan()
     );
     println!();
@@ -142,9 +140,12 @@ fn print_scan_item(item: &ScanItem, detailed: bool) {
         String::new()
     };
     let shared = if item.reclaimable_bytes + 1024 * 1024 < item.size_bytes {
-        format!(" ~{} actually freed (APFS clones)", format_size(item.reclaimable_bytes))
-            .dimmed()
-            .to_string()
+        format!(
+            " ~{} actually freed (APFS clones)",
+            format_size(item.reclaimable_bytes)
+        )
+        .dimmed()
+        .to_string()
     } else {
         String::new()
     };
@@ -212,21 +213,9 @@ pub fn print_scan_quiet(results: &ScanResults) {
 /// Print profile info
 pub fn print_profile_info(profile: &crate::profiles::loader::Profile) {
     println!();
-    println!(
-        "  {} Profile: {}",
-        "📋".to_string(),
-        profile.profile.name.bold()
-    );
-    println!(
-        "  {} {}",
-        "  ".to_string(),
-        profile.profile.description.dimmed()
-    );
-    println!(
-        "  {} Aggression: {:?}",
-        "  ".to_string(),
-        profile.profile.aggression
-    );
+    println!("  📋 Profile: {}", profile.profile.name.bold());
+    println!("     {}", profile.profile.description.dimmed());
+    println!("     Aggression: {:?}", profile.profile.aggression);
     println!();
 }
 
@@ -236,32 +225,28 @@ pub fn print_clean_report(report: &crate::cleaner::CleanReport) {
     println!();
     match report.mode {
         CleanMode::DryRun => println!(
-            "  {} {} — would remove {} items ({})",
-            "ℹ️",
+            "  ℹ️ {} — would remove {} items ({})",
             "Dry run".bold(),
             report.files_removed.to_string().cyan(),
             format_size_colored(report.bytes_freed)
         ),
         CleanMode::SoftDelete => {
             println!(
-                "  {} {} — {} items moved to the undo area ({})",
-                "✓",
+                "  ✓ {} — {} items moved to the undo area ({})",
                 "Soft delete".bold(),
                 report.files_removed.to_string().cyan(),
                 format_size_colored(report.bytes_staged)
             );
             if let Some(exp) = report.expires_at {
                 println!(
-                    "  {} Space is freed when the session expires ({}) or with {}",
-                    "💡",
+                    "  💡 Space is freed when the session expires ({}) or with {}",
                     exp.format("%Y-%m-%d"),
                     "tidymac purge --expired".cyan()
                 );
             }
         }
         CleanMode::HardDelete => println!(
-            "  {} {} — {} items, {} freed",
-            "🔥",
+            "  🔥 {} — {} items, {} freed",
             "Permanently deleted".bold(),
             report.files_removed.to_string().cyan(),
             format_size_colored(report.bytes_freed)
@@ -269,12 +254,15 @@ pub fn print_clean_report(report: &crate::cleaner::CleanReport) {
     }
 
     if let Some(ref sid) = report.session_id {
-        println!("  {} Session: {}", "💾", sid.cyan());
-        println!("  {} Undo with: {}", "💡", format!("tidymac undo --session {}", sid).cyan());
+        println!("  💾 Session: {}", sid.cyan());
+        println!(
+            "  💡 Undo with: {}",
+            format!("tidymac undo --session {}", sid).cyan()
+        );
     }
 
     for t in &report.tool_actions {
-        println!("  {} {} {}", "🛠", t, "(not undoable)".dimmed());
+        println!("  🛠 {} {}", t, "(not undoable)".dimmed());
     }
     for w in &report.warnings {
         println!("  {} {}", "⚠".yellow(), w.yellow());
@@ -284,7 +272,12 @@ pub fn print_clean_report(report: &crate::cleaner::CleanReport) {
         println!();
         println!("  {} {} skipped:", "⏭".dimmed(), report.skipped.len());
         for s in report.skipped.iter().take(10) {
-            println!("    {} {} — {}", "•".dimmed(), format_path(&s.path).dimmed(), s.reason.dimmed());
+            println!(
+                "    {} {} — {}",
+                "•".dimmed(),
+                format_path(&s.path).dimmed(),
+                s.reason.dimmed()
+            );
         }
         if report.skipped.len() > 10 {
             println!("    ... and {} more", report.skipped.len() - 10);
@@ -298,7 +291,10 @@ pub fn print_clean_report(report: &crate::cleaner::CleanReport) {
             println!("    {} {}", format!("{}.", i + 1).dimmed(), err.dimmed());
         }
         if report.errors.len() > 10 {
-            println!("    ... and {} more", (report.errors.len() - 10).to_string().dimmed());
+            println!(
+                "    ... and {} more",
+                (report.errors.len() - 10).to_string().dimmed()
+            );
         }
     }
     println!();
@@ -312,7 +308,7 @@ pub fn clean_report_value(report: &crate::cleaner::CleanReport) -> serde_json::V
 /// Print the list of staging sessions
 pub fn print_sessions(sessions: &[crate::cleaner::SessionSummary]) {
     println!();
-    println!("  {} Staging Sessions", "📦");
+    println!("  📦 Staging Sessions");
     println!("{}", "─".repeat(80).dimmed());
     println!();
 
@@ -368,16 +364,8 @@ pub fn print_sessions(sessions: &[crate::cleaner::SessionSummary]) {
     }
 
     println!();
-    println!(
-        "  {} Restore: {}",
-        "💡",
-        "tidymac undo --session <ID>".cyan()
-    );
-    println!(
-        "  {} Purge expired: {}",
-        "💡",
-        "tidymac purge --expired".cyan()
-    );
+    println!("  💡 Restore: {}", "tidymac undo --session <ID>".cyan());
+    println!("  💡 Purge expired: {}", "tidymac purge --expired".cyan());
     println!();
 }
 
@@ -390,7 +378,7 @@ pub fn print_restore_report(report: &crate::cleaner::RestoreReport) {
         report.restored_count.to_string().cyan(),
         format_size_colored(report.restored_bytes),
     );
-    println!("  {} Session: {}", "📦", report.session_id.cyan());
+    println!("  📦 Session: {}", report.session_id.cyan());
 
     if !report.errors.is_empty() {
         println!();
@@ -413,8 +401,7 @@ pub fn print_purge_report(report: &crate::cleaner::PurgeReport) {
         println!("  {} No sessions to purge.", "✓".green());
     } else {
         println!(
-            "  {} Purged {} sessions, freed {}",
-            "🔥",
+            "  🔥 Purged {} sessions, freed {}",
             report.purged_sessions.len().to_string().cyan(),
             format_size_colored(report.total_bytes_freed),
         );
@@ -448,7 +435,7 @@ pub fn print_staging_health(health: &crate::cleaner::StagingHealth) {
 /// Print duplicate scan results in human-readable format
 pub fn print_dup_results(results: &crate::duplicates::DupResults, detailed: bool) {
     println!();
-    println!("  {} TidyMac Duplicate Scan", "👯");
+    println!("  👯 TidyMac Duplicate Scan");
     println!("{}", "─".repeat(60).dimmed());
     println!(
         "  Scanned {} files in {}",
@@ -459,7 +446,7 @@ pub fn print_dup_results(results: &crate::duplicates::DupResults, detailed: bool
     println!();
 
     if results.exact_groups.is_empty() && results.similar_groups.is_empty() {
-        println!("  {} No duplicates found!", "✨");
+        println!("  ✨ No duplicates found!");
         println!();
         return;
     }
@@ -503,7 +490,7 @@ pub fn print_dup_results(results: &crate::duplicates::DupResults, detailed: bool
             }
         }
 
-        if !detailed && results.exact_groups.len() > 0 {
+        if !detailed && !results.exact_groups.is_empty() {
             println!("      Run with {} to see file paths", "--detailed".cyan());
             println!();
         }
@@ -553,7 +540,7 @@ pub fn print_dup_results(results: &crate::duplicates::DupResults, detailed: bool
             }
         }
 
-        if !detailed && results.similar_groups.len() > 0 {
+        if !detailed && !results.similar_groups.is_empty() {
             println!("      Run with {} to see file paths", "--detailed".cyan());
             println!();
         }
@@ -574,14 +561,12 @@ pub fn print_dup_results(results: &crate::duplicates::DupResults, detailed: bool
     // Summary
     println!("{}", "─".repeat(60).dimmed());
     println!(
-        "  {} {} duplicate groups, {} total wasted space",
-        "💾",
+        "  💾 {} duplicate groups, {} total wasted space",
         results.total_groups.to_string().cyan(),
         format_size_colored(results.total_wasted),
     );
     println!(
-        "  {} {} duplicate files that could be removed",
-        "📄",
+        "  📄 {} duplicate files that could be removed",
         results.total_duplicates.to_string().cyan(),
     );
     println!();
@@ -599,7 +584,7 @@ pub fn print_dup_json(results: &crate::duplicates::DupResults) {
 /// Print list of installed applications
 pub fn print_app_list(apps: &[crate::apps::InstalledApp], detailed: bool) {
     println!();
-    println!("  {} Installed Applications ({})", "📱", apps.len());
+    println!("  📱 Installed Applications ({})", apps.len());
     println!("{}", "─".repeat(70).dimmed());
     println!();
 
@@ -665,7 +650,7 @@ pub fn print_app_list(apps: &[crate::apps::InstalledApp], detailed: bool) {
 /// Print app info detail view
 pub fn print_app_info(app: &crate::apps::InstalledApp) {
     println!();
-    println!("  {} {}", "📱", app.name.bold());
+    println!("  📱 {}", app.name.bold());
     println!("{}", "─".repeat(50).dimmed());
 
     println!("  Path:       {}", format_path(&app.path));
@@ -683,14 +668,15 @@ pub fn print_app_info(app: &crate::apps::InstalledApp) {
         let assoc_size: u64 = existing.iter().map(|a| a.size).sum();
         println!();
         println!(
-            "  {} Associated files ({}, {}):",
-            "📁",
+            "  📁 Associated files ({}, {}):",
             existing.len(),
             format_size(assoc_size)
         );
         for assoc in &existing {
             let flag = if assoc.needs_confirmation() {
-                " (matched by name — use --include-name-matches)".yellow().to_string()
+                " (matched by name — use --include-name-matches)"
+                    .yellow()
+                    .to_string()
             } else {
                 String::new()
             };
@@ -705,23 +691,31 @@ pub fn print_app_info(app: &crate::apps::InstalledApp) {
     }
 
     println!();
-    println!("  {} Total: {}", "💾", format_size_colored(app.total_size));
+    println!("  💾 Total: {}", format_size_colored(app.total_size));
     println!();
 }
 
 /// Print installer receipts and Homebrew info for an app.
 pub fn print_install_info(info: &crate::apps::InstallInfo) {
     if let Some(ref cask) = info.brew_cask {
-        println!("  {} Installed with Homebrew cask '{}'", "🍺", cask.cyan());
+        println!("  🍺 Installed with Homebrew cask '{}'", cask.cyan());
         if !info.brew_zap.is_empty() {
-            println!("    Cask zap stanza lists {} extra item(s):", info.brew_zap.len());
+            println!(
+                "    Cask zap stanza lists {} extra item(s):",
+                info.brew_zap.len()
+            );
             for f in &info.brew_zap {
-                println!("      {} {} ({})", "•".dimmed(), format_path(&f.path), format_size(f.size));
+                println!(
+                    "      {} {} ({})",
+                    "•".dimmed(),
+                    format_path(&f.path),
+                    format_size(f.size)
+                );
             }
         }
     }
     if !info.receipts.is_empty() {
-        println!("  {} Installer receipts:", "📦");
+        println!("  📦 Installer receipts:");
         for r in &info.receipts {
             println!(
                 "    {} {} {} — {} files. Files outside your home folder need admin rights; to forget the receipt: {}",
@@ -742,14 +736,13 @@ pub fn print_install_info(info: &crate::apps::InstallInfo) {
 pub fn print_orphans(groups: &[crate::apps::OrphanGroup]) {
     println!();
     if groups.is_empty() {
-        println!("  {} No leftovers from uninstalled apps found.", "✨");
+        println!("  ✨ No leftovers from uninstalled apps found.");
         println!();
         return;
     }
     let total: u64 = groups.iter().map(|g| g.total_size).sum();
     println!(
-        "  {} Leftovers of {} apps that are no longer installed ({})",
-        "🧩",
+        "  🧩 Leftovers of {} apps that are no longer installed ({})",
         groups.len(),
         format_size_colored(total)
     );
@@ -767,8 +760,7 @@ pub fn print_orphans(groups: &[crate::apps::OrphanGroup]) {
     }
     println!();
     println!(
-        "  {} Remove with {} (soft delete, undoable)",
-        "💡",
+        "  💡 Remove with {} (soft delete, undoable)",
         "tidymac apps orphans --clean <bundle-id>…".cyan()
     );
     println!();
@@ -780,16 +772,14 @@ pub fn print_uninstall_report(report: &crate::apps::UninstallReport) {
     let dry = report.mode == crate::apps::uninstaller::UninstallMode::DryRun;
     if dry {
         println!(
-            "  {} {} '{}' — would remove {} items",
-            "ℹ️",
+            "  ℹ️ {} '{}' — would remove {} items",
             "Dry run".bold(),
             report.app_name,
             report.files_removed
         );
     } else if report.session_id.is_some() {
         println!(
-            "  {} {} '{}' — {} items moved to the undo area ({})",
-            "✓",
+            "  ✓ {} '{}' — {} items moved to the undo area ({})",
             "Removed".bold(),
             report.app_name,
             report.files_removed,
@@ -797,8 +787,7 @@ pub fn print_uninstall_report(report: &crate::apps::UninstallReport) {
         );
     } else {
         println!(
-            "  {} {} '{}' — {} items, {} freed",
-            "✓",
+            "  ✓ {} '{}' — {} items, {} freed",
             "Removed".bold(),
             report.app_name,
             report.files_removed,
@@ -810,12 +799,20 @@ pub fn print_uninstall_report(report: &crate::apps::UninstallReport) {
         println!("    {} {}", "✗".red(), format_path(path).dimmed());
     }
     if let Some(ref sid) = report.session_id {
-        println!("  {} Undo with: {}", "💡", format!("tidymac undo --session {}", sid).cyan());
+        println!(
+            "  💡 Undo with: {}",
+            format!("tidymac undo --session {}", sid).cyan()
+        );
     }
     if !report.skipped.is_empty() {
         println!();
         for s in &report.skipped {
-            println!("    {} {} — {}", "⏭".dimmed(), format_path(&s.path).dimmed(), s.reason.dimmed());
+            println!(
+                "    {} {} — {}",
+                "⏭".dimmed(),
+                format_path(&s.path).dimmed(),
+                s.reason.dimmed()
+            );
         }
     }
     if !report.errors.is_empty() {
@@ -830,7 +827,7 @@ pub fn print_uninstall_report(report: &crate::apps::UninstallReport) {
 /// Print startup items list
 pub fn print_startup_items(items: &[crate::startup::StartupItem]) {
     println!();
-    println!("  {} Startup Items ({})", "🚀", items.len());
+    println!("  🚀 Startup Items ({})", items.len());
     println!("{}", "─".repeat(70).dimmed());
     println!();
 
@@ -885,7 +882,7 @@ pub fn print_startup_items(items: &[crate::startup::StartupItem]) {
 /// Print startup item info
 pub fn print_startup_info(item: &crate::startup::StartupItem) {
     println!();
-    println!("  {} {}", "🚀", item.label.bold());
+    println!("  🚀 {}", item.label.bold());
     println!("{}", "─".repeat(50).dimmed());
 
     println!("  Name:         {}", item.name);
@@ -910,13 +907,13 @@ pub fn print_startup_info(item: &crate::startup::StartupItem) {
 /// Print privacy audit report
 pub fn print_privacy_report(report: &crate::privacy::PrivacyReport) {
     println!();
-    println!("  {} TidyMac Privacy Audit", "🔒");
+    println!("  🔒 TidyMac Privacy Audit");
     println!("{}", "─".repeat(65).dimmed());
     println!();
 
     // Browser profiles
     if !report.browser_profiles.is_empty() {
-        println!("  {} Browsers Detected", "🌐");
+        println!("  🌐 Browsers Detected");
         println!();
 
         for profile in &report.browser_profiles {
@@ -951,8 +948,7 @@ pub fn print_privacy_report(report: &crate::privacy::PrivacyReport) {
     // Cookie locations
     if !report.cookie_locations.is_empty() {
         println!(
-            "  {} Cookie Storage ({} locations)",
-            "🍪",
+            "  🍪 Cookie Storage ({} locations)",
             report.cookie_locations.len()
         );
         println!();
@@ -972,7 +968,7 @@ pub fn print_privacy_report(report: &crate::privacy::PrivacyReport) {
 
     // Tracking apps
     if !report.tracking_apps.is_empty() {
-        println!("  {} App Tracking Data", "👁️");
+        println!("  👁️ App Tracking Data");
         println!();
 
         for app in &report.tracking_apps {
@@ -989,13 +985,11 @@ pub fn print_privacy_report(report: &crate::privacy::PrivacyReport) {
     // Summary
     println!("{}", "─".repeat(65).dimmed());
     println!(
-        "  {} Total privacy-related data: {}",
-        "💾",
+        "  💾 Total privacy-related data: {}",
         format_size_colored(report.total_privacy_data_size),
     );
     println!(
-        "  {} Tracker database: {} known domains",
-        "🛡️",
+        "  🛡️ Tracker database: {} known domains",
         crate::privacy::tracker_database_size(),
     );
     println!();
@@ -1004,7 +998,7 @@ pub fn print_privacy_report(report: &crate::privacy::PrivacyReport) {
 /// Print Docker disk usage report
 pub fn print_docker_usage(usage: &crate::scanner::docker::DockerUsage) {
     println!();
-    println!("  {} Docker Disk Usage", "🐳");
+    println!("  🐳 Docker Disk Usage");
     println!("{}", "─".repeat(60).dimmed());
     println!();
 
@@ -1063,7 +1057,7 @@ pub fn print_docker_usage(usage: &crate::scanner::docker::DockerUsage) {
 
     // Show image details
     if !usage.images.details.is_empty() {
-        println!("  {} Images:", "📦");
+        println!("  📦 Images:");
         for img in usage.images.details.iter().take(10) {
             println!(
                 "    {} {:>8}  {}",
@@ -1086,7 +1080,7 @@ pub fn print_docker_usage(usage: &crate::scanner::docker::DockerUsage) {
         .filter(|c| c.status.contains("Exited"))
         .collect();
     if !stopped.is_empty() {
-        println!("  {} Stopped Containers ({}):", "⏹️", stopped.len());
+        println!("  ⏹️ Stopped Containers ({}):", stopped.len());
         for c in stopped.iter().take(10) {
             println!(
                 "    {} {}  {}",
@@ -1100,8 +1094,7 @@ pub fn print_docker_usage(usage: &crate::scanner::docker::DockerUsage) {
 
     if usage.reclaimable > 0 {
         println!(
-            "  {} Run {} to reclaim {}",
-            "💡",
+            "  💡 Run {} to reclaim {}",
             "tidymac docker --prune".cyan(),
             format_size_colored(usage.reclaimable),
         );
@@ -1112,7 +1105,7 @@ pub fn print_docker_usage(usage: &crate::scanner::docker::DockerUsage) {
 /// Print Docker prune report
 pub fn print_docker_prune_report(report: &crate::scanner::docker::DockerPruneReport) {
     println!();
-    println!("  {} Docker prune complete", "🐳",);
+    println!("  🐳 Docker prune complete",);
 
     if report.containers_removed > 0 {
         println!(

@@ -182,7 +182,7 @@ pub fn print_viz(usage: &DiskUsage) {
     let bar_width: usize = 40;
 
     println!();
-    println!("  {} Storage Overview", "💾");
+    println!("  💾 Storage Overview");
     println!("{}", "─".repeat(65).dimmed());
     println!();
 
@@ -219,7 +219,7 @@ pub fn print_viz(usage: &DiskUsage) {
     println!();
 
     // Category breakdown
-    println!("  {} Category Breakdown", "📊");
+    println!("  📊 Category Breakdown");
     println!("{}", "─".repeat(65).dimmed());
     println!();
 
@@ -245,10 +245,10 @@ pub fn print_viz(usage: &DiskUsage) {
         };
 
         println!(
-            "  {} {:<25} {} {:>10}  ({:.1}%)",
+            "  {} {:<25} {:<25} {:>10}  ({:.1}%)",
             cat.icon,
             format::truncate(&cat.name, 25),
-            format!("{:<25}", bar),
+            bar,
             format::format_size(cat.size),
             pct_of_disk,
         );
@@ -266,10 +266,9 @@ pub fn print_viz(usage: &DiskUsage) {
         let frac = other as f64 / max_size as f64;
         let bar_len = (frac * 25.0).round().max(1.0) as usize;
         println!(
-            "  {} {:<25} {} {:>10}  ({:.1}%)",
-            "📦",
+            "  📦 {:<25} {:<25} {:>10}  ({:.1}%)",
             "Other / System",
-            format!("{:<25}", "░".repeat(bar_len).dimmed()),
+            "░".repeat(bar_len).dimmed(),
             format::format_size(other),
             pct,
         );

@@ -67,7 +67,11 @@ pub fn uninstall_app(app: &InstalledApp, dry_run: bool) -> Result<UninstallRepor
     uninstall_app_with(
         app,
         &UninstallOptions {
-            mode: if dry_run { CleanMode::DryRun } else { CleanMode::SoftDelete },
+            mode: if dry_run {
+                CleanMode::DryRun
+            } else {
+                CleanMode::SoftDelete
+            },
             ..Default::default()
         },
     )
@@ -82,7 +86,11 @@ pub fn uninstall_app_with(app: &InstalledApp, opts: &UninstallOptions) -> Result
     let dry_run = opts.mode == CleanMode::DryRun;
     if !dry_run && opts.remove_bundle {
         let running = RunningApps::snapshot();
-        let by_id = app.bundle_id.as_deref().map(|b| running.is_bundle_running(b)).unwrap_or(false);
+        let by_id = app
+            .bundle_id
+            .as_deref()
+            .map(|b| running.is_bundle_running(b))
+            .unwrap_or(false);
         if by_id || running.is_app_path_running(&app.path) {
             anyhow::bail!("'{}' is running. Quit it first.", app.name);
         }
@@ -92,7 +100,11 @@ pub fn uninstall_app_with(app: &InstalledApp, opts: &UninstallOptions) -> Result
     let mut requests = Vec::new();
     let mut report = UninstallReport {
         app_name: app.name.clone(),
-        mode: if dry_run { UninstallMode::DryRun } else { UninstallMode::Remove },
+        mode: if dry_run {
+            UninstallMode::DryRun
+        } else {
+            UninstallMode::Remove
+        },
         ..Default::default()
     };
 
@@ -109,7 +121,11 @@ pub fn uninstall_app_with(app: &InstalledApp, opts: &UninstallOptions) -> Result
         if opts.regenerable_only && !f.kind.is_regenerable() {
             continue;
         }
-        let explicitly_chosen = opts.only_paths.as_ref().map(|o| o.contains(&f.path)).unwrap_or(false);
+        let explicitly_chosen = opts
+            .only_paths
+            .as_ref()
+            .map(|o| o.contains(&f.path))
+            .unwrap_or(false);
         if f.needs_confirmation() && !opts.include_name_matches && !explicitly_chosen {
             report.skipped.push(SkippedEntry {
                 path: f.path.clone(),
@@ -175,13 +191,18 @@ pub fn resolve_app<'a>(apps: &'a [InstalledApp], query: &str) -> AppLookup<'a> {
     let q = query.trim();
     let ql = q.to_lowercase();
 
-    if let Some(a) = apps
-        .iter()
-        .find(|a| a.bundle_id.as_deref().map(|b| b.eq_ignore_ascii_case(q)).unwrap_or(false))
-    {
+    if let Some(a) = apps.iter().find(|a| {
+        a.bundle_id
+            .as_deref()
+            .map(|b| b.eq_ignore_ascii_case(q))
+            .unwrap_or(false)
+    }) {
         return AppLookup::Found(a);
     }
-    if let Some(a) = apps.iter().find(|a| a.path.to_string_lossy().eq_ignore_ascii_case(q)) {
+    if let Some(a) = apps
+        .iter()
+        .find(|a| a.path.to_string_lossy().eq_ignore_ascii_case(q))
+    {
         return AppLookup::Found(a);
     }
     let exact: Vec<&InstalledApp> = apps
@@ -200,11 +221,16 @@ pub fn resolve_app<'a>(apps: &'a [InstalledApp], query: &str) -> AppLookup<'a> {
 /// before acting.
 pub fn find_app_by_name<'a>(apps: &'a [InstalledApp], name: &str) -> Vec<&'a InstalledApp> {
     let lower = name.to_lowercase();
-    let exact: Vec<&InstalledApp> = apps.iter().filter(|a| a.name.to_lowercase() == lower).collect();
+    let exact: Vec<&InstalledApp> = apps
+        .iter()
+        .filter(|a| a.name.to_lowercase() == lower)
+        .collect();
     if !exact.is_empty() {
         return exact;
     }
-    apps.iter().filter(|a| a.name.to_lowercase().contains(&lower)).collect()
+    apps.iter()
+        .filter(|a| a.name.to_lowercase().contains(&lower))
+        .collect()
 }
 
 #[cfg(test)]
@@ -229,10 +255,15 @@ mod tests {
 
     #[test]
     fn resolve_is_exact() {
-        let apps = vec![app("Xcode", "com.apple.dt.Xcode"), app("Visual Studio Code", "com.microsoft.VSCode")];
+        let apps = vec![
+            app("Xcode", "com.apple.dt.Xcode"),
+            app("Visual Studio Code", "com.microsoft.VSCode"),
+        ];
         // "Code" is a substring of both — must not resolve to either.
         assert!(matches!(resolve_app(&apps, "Code"), AppLookup::NotFound(_)));
-        assert!(matches!(resolve_app(&apps, "com.microsoft.VSCode"), AppLookup::Found(a) if a.name == "Visual Studio Code"));
+        assert!(
+            matches!(resolve_app(&apps, "com.microsoft.VSCode"), AppLookup::Found(a) if a.name == "Visual Studio Code")
+        );
         assert!(matches!(resolve_app(&apps, "xcode"), AppLookup::Found(a) if a.name == "Xcode"));
     }
 }

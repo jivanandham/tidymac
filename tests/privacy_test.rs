@@ -1,28 +1,6 @@
 //! Integration tests for the privacy browser discovery module.
 //! These tests verify detection logic without touching real browser data.
 
-use std::fs;
-use tempfile::TempDir;
-
-// ─── Helper: create a fake Chromium browser profile ──────────────────────────
-
-fn create_fake_chromium_profile(base: &std::path::Path) {
-    fs::create_dir_all(base.join("Default")).unwrap();
-    fs::write(base.join("Default/Cookies"), b"fake-cookie-data-1234").unwrap();
-    fs::write(base.join("Default/History"), b"fake-history-data").unwrap();
-    fs::create_dir_all(base.join("Default/Cache")).unwrap();
-    fs::write(base.join("Default/Cache/cache_entry"), b"cache").unwrap();
-}
-
-fn create_fake_firefox_profile(base: &std::path::Path, profile_name: &str) {
-    let dir = base.join(profile_name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("cookies.sqlite"), b"fake-sqlite-cookies").unwrap();
-    fs::write(dir.join("places.sqlite"), b"fake-sqlite-history").unwrap();
-    fs::create_dir_all(dir.join("cache2")).unwrap();
-    fs::write(dir.join("cache2/entry"), b"cache-content").unwrap();
-}
-
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[test]

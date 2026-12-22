@@ -1,11 +1,11 @@
 use anyhow::Result;
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use rayon::prelude::*;
-use std::sync::{Arc, Mutex, Condvar};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::ffi::CANCEL_FLAG;
 
@@ -80,7 +80,9 @@ pub fn full_hash(path: &Path) -> Result<String> {
 /// This is Pass 1: instantly eliminates ~95% of files since
 /// files with unique sizes cannot be duplicates.
 pub fn group_by_size(files: &[PathBuf]) -> std::collections::HashMap<u64, Vec<PathBuf>> {
-    let groups = Arc::new(Mutex::new(std::collections::HashMap::<u64, Vec<PathBuf>>::new()));
+    let groups = Arc::new(Mutex::new(
+        std::collections::HashMap::<u64, Vec<PathBuf>>::new(),
+    ));
 
     files.par_iter().for_each(|path| {
         if CANCEL_FLAG.load(Ordering::Relaxed) {
@@ -103,18 +105,18 @@ pub fn group_by_size(files: &[PathBuf]) -> std::collections::HashMap<u64, Vec<Pa
 /// Group files by quick hash (first 4KB)
 /// This is Pass 2: eliminates most remaining false positives cheaply.
 pub fn group_by_quick_hash(files: &[PathBuf]) -> std::collections::HashMap<String, Vec<PathBuf>> {
-    let groups = Arc::new(Mutex::new(std::collections::HashMap::<String, Vec<PathBuf>>::new()));
+    let groups = Arc::new(Mutex::new(
+        std::collections::HashMap::<String, Vec<PathBuf>>::new(),
+    ));
 
     files.par_iter().for_each(|path| {
         if CANCEL_FLAG.load(Ordering::Relaxed) {
             return;
         }
-        match quick_hash(path) {
-            Ok(hash) => {
-                let mut map = groups.lock().unwrap();
-                map.entry(hash).or_default().push(path.clone());
-            }
-            Err(_) => return, // Skip unreadable files
+        // Unreadable files are skipped.
+        if let Ok(hash) = quick_hash(path) {
+            let mut map = groups.lock().unwrap();
+            map.entry(hash).or_default().push(path.clone());
         }
     });
 
@@ -126,24 +128,23 @@ pub fn group_by_quick_hash(files: &[PathBuf]) -> std::collections::HashMap<Strin
 /// Group files by full SHA-256 hash
 /// This is Pass 3: confirms exact byte-for-byte duplicates.
 pub fn group_by_full_hash(files: &[PathBuf]) -> std::collections::HashMap<String, Vec<PathBuf>> {
-    let groups = Arc::new(Mutex::new(std::collections::HashMap::<String, Vec<PathBuf>>::new()));
+    let groups = Arc::new(Mutex::new(
+        std::collections::HashMap::<String, Vec<PathBuf>>::new(),
+    ));
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES));
 
     files.par_iter().for_each(|path| {
         if CANCEL_FLAG.load(Ordering::Relaxed) {
             return;
         }
-        
+
         sem.acquire();
         let hash_result = full_hash(path);
         sem.release();
 
-        match hash_result {
-            Ok(hash) => {
-                let mut map = groups.lock().unwrap();
-                map.entry(hash).or_default().push(path.clone());
-            }
-            Err(_) => return,
+        if let Ok(hash) = hash_result {
+            let mut map = groups.lock().unwrap();
+            map.entry(hash).or_default().push(path.clone());
         }
     });
 
