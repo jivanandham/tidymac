@@ -17,6 +17,16 @@ echo "  TidyMac .dmg Builder"
 echo "========================================="
 echo ""
 
+# Rust may be installed without being on this shell's PATH yet.
+if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "❌ Rust is needed to build TidyMac, and cargo was not found."
+    echo "   Install it from https://rustup.rs, open a new Terminal window and try again."
+    exit 1
+fi
+
 # Clean previous build
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
@@ -26,49 +36,37 @@ echo "🔨 Step 1: Building Rust FFI library..."
 cd "$PROJECT_DIR"
 
 IS_UNIVERSAL=false
-if command -v cargo >/dev/null 2>&1; then
-    # Build for current architecture
-    echo "   Building native $(uname -m) (library + CLI)..."
-    cargo build --release
+# Build for current architecture
+echo "   Building native $(uname -m) (library + CLI)..."
+cargo build --release
 
-    OTHER_ARCH=""
-    if [ "$(uname -m)" == "arm64" ]; then
-        OTHER_ARCH="x86_64-apple-darwin"
-    else
-        OTHER_ARCH="aarch64-apple-darwin"
-    fi
-
-    echo "   Attempting universal build (trying $OTHER_ARCH)..."
-    if cargo build --release --target "$OTHER_ARCH" 2>/dev/null; then
-        echo "   Creating universal dylib and CLI with lipo..."
-        mkdir -p "$PROJECT_DIR/target/universal"
-        lipo -create \
-            "$PROJECT_DIR/target/release/libtidymac.dylib" \
-            "$PROJECT_DIR/target/$OTHER_ARCH/release/libtidymac.dylib" \
-            -output "$PROJECT_DIR/target/universal/libtidymac.dylib"
-        lipo -create \
-            "$PROJECT_DIR/target/release/tidymac" \
-            "$PROJECT_DIR/target/$OTHER_ARCH/release/tidymac" \
-            -output "$PROJECT_DIR/target/universal/tidymac"
-        DYLIB_SRC="$PROJECT_DIR/target/universal/libtidymac.dylib"
-        CLI_SRC="$PROJECT_DIR/target/universal/tidymac"
-        IS_UNIVERSAL=true
-    else
-        echo "   ⚠️  Could not build for $OTHER_ARCH. Defaulting to native build."
-        DYLIB_SRC="$PROJECT_DIR/target/release/libtidymac.dylib"
-        CLI_SRC="$PROJECT_DIR/target/release/tidymac"
-        IS_UNIVERSAL=false
-    fi
+OTHER_ARCH=""
+if [ "$(uname -m)" == "arm64" ]; then
+    OTHER_ARCH="x86_64-apple-darwin"
 else
-    echo "   ℹ️  cargo not found in PATH, using prebuilt dylib..."
-    if [ -f "$PROJECT_DIR/target/release/libtidymac.dylib" ]; then
-        DYLIB_SRC="$PROJECT_DIR/target/release/libtidymac.dylib"
-    elif [ -f "$APP_DIR/Libraries/libtidymac.dylib" ]; then
-        DYLIB_SRC="$APP_DIR/Libraries/libtidymac.dylib"
-    else
-        echo "❌ Rust dylib not found."
-        exit 1
-    fi
+    OTHER_ARCH="aarch64-apple-darwin"
+fi
+
+echo "   Attempting universal build (trying $OTHER_ARCH)..."
+if cargo build --release --target "$OTHER_ARCH" 2>/dev/null; then
+    echo "   Creating universal dylib and CLI with lipo..."
+    mkdir -p "$PROJECT_DIR/target/universal"
+    lipo -create \
+        "$PROJECT_DIR/target/release/libtidymac.dylib" \
+        "$PROJECT_DIR/target/$OTHER_ARCH/release/libtidymac.dylib" \
+        -output "$PROJECT_DIR/target/universal/libtidymac.dylib"
+    lipo -create \
+        "$PROJECT_DIR/target/release/tidymac" \
+        "$PROJECT_DIR/target/$OTHER_ARCH/release/tidymac" \
+        -output "$PROJECT_DIR/target/universal/tidymac"
+    DYLIB_SRC="$PROJECT_DIR/target/universal/libtidymac.dylib"
+    CLI_SRC="$PROJECT_DIR/target/universal/tidymac"
+    IS_UNIVERSAL=true
+else
+    echo "   ⚠️  Could not build for $OTHER_ARCH. Defaulting to native build."
+    DYLIB_SRC="$PROJECT_DIR/target/release/libtidymac.dylib"
+    CLI_SRC="$PROJECT_DIR/target/release/tidymac"
+    IS_UNIVERSAL=false
 fi
 
 if [ ! -f "$DYLIB_SRC" ]; then
