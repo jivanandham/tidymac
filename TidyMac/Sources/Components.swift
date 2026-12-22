@@ -110,6 +110,10 @@ struct NoticeBar<Actions: View>: View {
             Text(message)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
+                // Without a floor, measuring the window's minimum size wraps the
+                // message one word per line, and the page claims over 1000 pt of
+                // height: macOS then shifts the whole window up under the title bar.
+                .frame(minWidth: 280, alignment: .leading)
             Spacer(minLength: 8)
             actions
         }
