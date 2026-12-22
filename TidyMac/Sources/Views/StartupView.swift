@@ -75,7 +75,9 @@ private struct StartupItemRow: View {
                             .help("The app was probably deleted. This item does nothing and can be turned off.")
                     }
                 }
-                Text(item.label).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                if item.label != item.displayName {
+                    Text(item.label).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
             }
             .help(item.program ?? item.label)
             Spacer()

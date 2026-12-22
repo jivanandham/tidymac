@@ -256,7 +256,7 @@ private struct ShortcutsCard: View {
     @ObservedObject var viewModel: AppViewModel
 
     private let items: [(page: SidebarItem, hint: String)] = [
-        (.apps, "Uninstall apps with their data"),
+        (.apps, "Uninstall apps fully"),
         (.leftovers, "Data of apps you deleted"),
         (.duplicates, "Files you have twice"),
         (.startup, "What runs when you log in"),

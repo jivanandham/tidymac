@@ -6,9 +6,15 @@ struct DuplicatesView: View {
     @State private var selected: Set<String> = []
     @State private var confirm = false
 
+    private var folderText: String {
+        let folder = viewModel.dupFolder
+        if folder.path == FileManager.default.homeDirectoryForCurrentUser.path { return "In your home folder" }
+        return "In \((folder.path as NSString).abbreviatingWithTildeInPath)"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Duplicates", subtitle: "In \((viewModel.dupFolder.path as NSString).abbreviatingWithTildeInPath)") {
+            PageHeader(title: "Duplicates", subtitle: folderText) {
                 Toggle("Similar photos", isOn: $viewModel.includeSimilarPhotos)
                     .toggleStyle(.checkbox)
                     .help("Also find photos that look alike. Takes longer; they are never selected for you.")
