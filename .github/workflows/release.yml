@@ -32,10 +32,19 @@ jobs:
         env:
           CODESIGN_IDENTITY: "-" # Ad-hoc signing for CI
 
+      # scripts/install.sh downloads these
+      - name: Package the CLI
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+            tar -czf "build/tidymac-$target.tar.gz" -C "target/$target/release" tidymac
+          done
+
       - name: Generate Checksums
         run: |
           cd build
           shasum -a 256 TidyMac.dmg > TidyMac.dmg.sha256
+          shasum -a 256 tidymac-*.tar.gz > SHA256SUMS
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -44,5 +53,7 @@ jobs:
           files: |
             build/TidyMac.dmg
             build/TidyMac.dmg.sha256
+            build/tidymac-*.tar.gz
+            build/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
