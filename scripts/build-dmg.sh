@@ -84,6 +84,34 @@ cp "$PROJECT_DIR/ffi/tidymac.h" "$APP_DIR/Libraries/tidymac.h"
 echo "🔨 Step 2: Building Swift app..."
 cd "$APP_DIR"
 
+# Newer SDKs (macOS 27+) make SwiftUI's @State a macro whose plugin ships only
+# with full Xcode. With just the Command Line Tools, fall back to the newest
+# installed SDK that still compiles a SwiftUI view.
+if [ -z "${SDKROOT:-}" ]; then
+    PROBE_DIR=$(mktemp -d)
+    cat > "$PROBE_DIR/probe.swift" <<'EOF'
+import SwiftUI
+struct Probe: View { @State private var on = false; var body: some View { Toggle("", isOn: $on) } }
+EOF
+    if ! swiftc -typecheck -target arm64-apple-macos14.0 "$PROBE_DIR/probe.swift" >/dev/null 2>&1; then
+        SDK_DIR="$(xcode-select -p)/SDKs"
+        for sdk in $(ls -d "$SDK_DIR"/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV); do
+            if swiftc -typecheck -sdk "$sdk" -target arm64-apple-macos14.0 "$PROBE_DIR/probe.swift" >/dev/null 2>&1; then
+                export SDKROOT="$sdk"
+                echo "   ℹ️  Default SDK needs Xcode's SwiftUI macros; using $(basename "$sdk")"
+                break
+            fi
+        done
+        if [ -z "${SDKROOT:-}" ]; then
+            echo "   ❌ No installed SDK can compile SwiftUI with these tools. Install Xcode, then run:"
+            echo "      sudo xcode-select -s /Applications/Xcode.app"
+            rm -rf "$PROBE_DIR"
+            exit 1
+        fi
+    fi
+    rm -rf "$PROBE_DIR"
+fi
+
 if [ "$IS_UNIVERSAL" = true ]; then
     echo "   Building universal Swift app (arm64 + x86_64)..."
     if swift build -c release --arch arm64 --arch x86_64 2>/dev/null; then
@@ -259,20 +287,26 @@ if [ -z "$SIGN_IDENTITY" ]; then
     echo "       (a free 'Apple Development' certificate is enough for personal use)."
     echo ""
 fi
+RUNTIME_FLAG="--options runtime"
 if [ "$SIGN_IDENTITY" = "-" ]; then
     TIMESTAMP_FLAG=""
+    # The hardened runtime's library validation only loads libraries signed by
+    # the same Team ID; ad-hoc signatures have none, so the app could not load
+    # libtidymac.dylib. Hardened runtime only matters for notarization, which
+    # needs a real certificate anyway.
+    RUNTIME_FLAG=""
 fi
 echo "   Identity: $SIGN_IDENTITY"
 
 codesign --remove-signature "$APP_BUNDLE/Contents/Frameworks/libtidymac.dylib" 2>/dev/null || true
 
 echo "   Signing dylib..."
-codesign --force --sign "$SIGN_IDENTITY" $TIMESTAMP_FLAG --options runtime \
+codesign --force --sign "$SIGN_IDENTITY" $TIMESTAMP_FLAG $RUNTIME_FLAG \
     "$APP_BUNDLE/Contents/Frameworks/libtidymac.dylib"
 
 if [ -f "$APP_BUNDLE/Contents/Resources/bin/tidymac" ]; then
     echo "   Signing bundled CLI..."
-    codesign --force --sign "$SIGN_IDENTITY" $TIMESTAMP_FLAG --options runtime \
+    codesign --force --sign "$SIGN_IDENTITY" $TIMESTAMP_FLAG $RUNTIME_FLAG \
         --identifier "com.jeeva.TidyMac.cli" \
         "$APP_BUNDLE/Contents/Resources/bin/tidymac"
 fi
@@ -280,7 +314,7 @@ fi
 echo "   Signing app bundle..."
 codesign --force --sign "$SIGN_IDENTITY" $TIMESTAMP_FLAG \
     --entitlements "$APP_DIR/TidyMac.entitlements" \
-    --options runtime \
+    $RUNTIME_FLAG \
     "$APP_BUNDLE"
 
 echo "   Verifying signatures..."

@@ -52,11 +52,11 @@ struct StorageSegment: Identifiable, Equatable {
         }
         let rest = sorted.dropFirst(limit).reduce(UInt64(0)) { $0 + $1.size }
         if rest > 0 {
-            segments.append(StorageSegment(name: "Other folders", size: rest, color: Color.gray))
+            segments.append(StorageSegment(name: "Other folders", size: rest, color: Color.gray.opacity(0.85)))
             explained += rest
         }
         if used > explained {
-            segments.append(StorageSegment(name: "macOS and the rest", size: used - explained, color: Color.gray.opacity(0.55)))
+            segments.append(StorageSegment(name: "macOS and the rest", size: used - explained, color: Color.primary.opacity(0.3)))
         }
         return segments
     }
@@ -76,6 +76,9 @@ private struct StorageCard: View {
                         .monospacedDigit()
                     Text("of \(formatBytes(volume.total))").foregroundStyle(.secondary)
                     Spacer()
+                    Text("\(volume.usedPercentage)% used")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                     if volume.usedFraction > 0.9 {
                         Label("Almost full", systemImage: "exclamationmark.triangle.fill")
                             .symbolRenderingMode(.multicolor)
@@ -95,6 +98,9 @@ private struct StorageCard: View {
                                 viewModel.openDiskMap(path: path)
                             }
                         }
+                        StorageLegendRow(segment: StorageSegment(
+                            name: "Available", size: volume.available, color: StorageBar.trackColor
+                        )) { _ in }
                     }
                 } else if let error = viewModel.categories.error {
                     HStack {
@@ -116,6 +122,9 @@ private struct StorageCard: View {
 }
 
 struct StorageBar: View {
+    /// The empty part of the bar: free space. Also its swatch in the legend.
+    static let trackColor = Color.primary.opacity(0.08)
+
     let segments: [StorageSegment]
     let total: UInt64
 
@@ -131,7 +140,7 @@ struct StorageBar: View {
                 Spacer(minLength: 0)
             }
             .frame(width: geo.size.width, alignment: .leading)
-            .background(Color.primary.opacity(0.08))
+            .background(Self.trackColor)
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .frame(height: 22)
@@ -166,6 +175,7 @@ private struct StorageLegendRow: View {
     private var row: some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 3).fill(segment.color).frame(width: 11, height: 11)
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.primary.opacity(0.25), lineWidth: 0.5))
             Text(segment.name).lineLimit(1)
             Spacer(minLength: 4)
             Text(formatBytes(segment.size)).foregroundStyle(.secondary).monospacedDigit()

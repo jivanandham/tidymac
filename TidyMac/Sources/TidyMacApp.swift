@@ -25,6 +25,9 @@ struct TidyMacApp: App {
                 .appAccent()
         }
         .windowToolbarStyle(.unified)
+        // Keep the window at least as big as the content's minimum size;
+        // otherwise a smaller window clips the top and bottom of every page.
+        .windowResizability(.contentMinSize)
         .defaultSize(width: 1120, height: 740)
         .commands {
             #if canImport(Sparkle)
