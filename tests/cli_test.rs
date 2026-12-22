@@ -1,8 +1,18 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+/// Runs with an empty HOME, so that tests neither touch nor depend on the
+/// undo area, settings and files of whoever runs them.
 fn tidymac() -> Command {
-    Command::cargo_bin("tidymac").unwrap()
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Library/Caches")).unwrap();
+        dir
+    });
+    let mut command = Command::cargo_bin("tidymac").unwrap();
+    command.env("HOME", home.path());
+    command
 }
 
 // ─── Help & version ──────────────────────────────────────────────────────────
