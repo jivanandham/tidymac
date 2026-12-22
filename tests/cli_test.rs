@@ -282,7 +282,22 @@ fn test_apps_remove_requires_exact_match() {
 fn test_json_mode_prints_only_json() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("Library/Caches")).unwrap();
-    for command in [
+    let check = |command: &str| {
+        let out = tidymac()
+            .env("HOME", home.path())
+            .args(["--format", "json"])
+            .args(command.split(' '))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
+        assert!(
+            parsed.is_ok(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    };
+    let commands = [
         "scan",
         "scan --no-cache",
         "clean --dry-run",
@@ -299,21 +314,14 @@ fn test_json_mode_prints_only_json() {
         "apps list",
         "startup list",
         "system-data",
-    ] {
-        let out = tidymac()
-            .env("HOME", home.path())
-            .args(["--format", "json"])
-            .args(command.split(' '))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{command}: {out:?}");
-        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
-        assert!(
-            parsed.is_ok(),
-            "{command}: {}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-    }
+    ];
+    // Some look at the whole Mac and take a while, so run four at a time.
+    std::thread::scope(|scope| {
+        for lane in 0..4 {
+            let check = &check;
+            scope.spawn(move || commands.iter().skip(lane).step_by(4).for_each(|c| check(c)));
+        }
+    });
 }
 
 #[test]

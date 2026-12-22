@@ -46,6 +46,21 @@ jobs:
         run: ./scripts/build-ffi.sh
       - name: Swift tests
         run: swift test --package-path TidyMac
+        env:
+          TIDYMAC_SCREENSHOTS: ${{ runner.temp }}/screenshots
+      - name: Print previews
+        run: |
+          cd "$RUNNER_TEMP/screenshots"
+          for f in *.png; do
+            sips -Z 1120 -s format jpeg -s formatOptions 55 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "@@BEGIN ${f%.png}"; base64 -b 3000 -i "${f%.png}.jpg"; echo "@@END"
+            rm "${f%.png}.jpg"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          retention-days: 14
       - name: Build the DMG
         run: ./scripts/build-dmg.sh
         env:
