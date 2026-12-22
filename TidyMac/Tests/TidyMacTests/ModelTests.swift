@@ -75,6 +75,7 @@ final class ModelTests: XCTestCase {
         }
         XCTAssertEqual(name("/Applications/Docker.app/Contents/MacOS/x"), "Docker")
         XCTAssertEqual(name("/usr/local/bin/agent"), "agent")
+        XCTAssertEqual(name("/usr/bin/defaults"), "com.x.y")
         XCTAssertEqual(name(nil), "com.x.y")
     }
 

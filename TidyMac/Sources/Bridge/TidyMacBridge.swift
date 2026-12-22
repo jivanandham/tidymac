@@ -501,9 +501,11 @@ struct StartupItemInfo: Identifiable, Hashable {
     /// The program it starts no longer exists, usually after an app was deleted.
     let programMissing: Bool
 
-    /// macOS uses reverse-DNS labels; the last meaningful part reads best.
+    /// The program's name, unless that's a general macOS tool (`/usr/bin/defaults`,
+    /// `/bin/sh`), which says nothing about the item.
     var displayName: String {
-        guard let program = program, !program.isEmpty else { return label }
+        let tools = ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/"]
+        guard let program = program, !program.isEmpty, !tools.contains(where: program.hasPrefix) else { return label }
         if let range = program.range(of: ".app/") {
             return (String(program[..<range.lowerBound]) as NSString).lastPathComponent
         }
@@ -1051,6 +1053,12 @@ struct DiskNode: Identifiable {
     let isDir: Bool
     let isOther: Bool
     let children: [DiskNode]
+
+    /// At least 5 % (and 1 MB) also belongs to APFS clones or hard links elsewhere.
+    var isLargelyShared: Bool {
+        let shared = size > reclaimable ? size - reclaimable : 0
+        return shared >= max(1_048_576, size / 20)
+    }
 
     init?(from dict: [String: Any]) {
         guard let name = dict["name"] as? String else { return nil }

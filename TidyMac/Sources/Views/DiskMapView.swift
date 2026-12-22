@@ -87,7 +87,7 @@ struct DiskMapView: View {
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(node.name).lineLimit(1)
-                    if node.reclaimable + 1_048_576 < node.size {
+                    if node.isLargelyShared {
                         Text("\(formatBytes(node.reclaimable)) of it is not shared with copies")
                             .font(.caption).foregroundStyle(.secondary)
                     }

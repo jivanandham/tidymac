@@ -191,30 +191,46 @@ impl std::fmt::Display for AssociatedKind {
 
 /// Discover all installed applications
 pub fn discover_apps() -> Vec<InstalledApp> {
-    let mut apps = Vec::new();
+    use rayon::prelude::*;
 
-    scan_app_directory(
-        Path::new("/Applications"),
-        AppSource::Applications,
-        &mut apps,
-        1,
-    );
-    if let Some(home) = dirs::home_dir() {
-        scan_app_directory(
-            &home.join("Applications"),
-            AppSource::UserApplications,
-            &mut apps,
-            1,
-        );
-    }
-
+    let bundles = installed_bundles();
+    let mut apps: Vec<InstalledApp> = bundles
+        .into_par_iter()
+        .filter_map(|(path, source)| parse_app_bundle(&path, source))
+        .collect();
+    fill_last_opened(&mut apps);
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps
 }
 
-/// Scan a directory for .app bundles (and one level of plain sub-folders,
-/// e.g. /Applications/Utilities or /Applications/Adobe Foo/).
-fn scan_app_directory(dir: &Path, source: AppSource, apps: &mut Vec<InstalledApp>, depth: usize) {
+/// Paths of the installed app bundles, without measuring them.
+pub fn installed_bundles() -> Vec<(PathBuf, AppSource)> {
+    let mut found = Vec::new();
+    find_bundles(
+        Path::new("/Applications"),
+        AppSource::Applications,
+        &mut found,
+        1,
+    );
+    if let Some(home) = dirs::home_dir() {
+        find_bundles(
+            &home.join("Applications"),
+            AppSource::UserApplications,
+            &mut found,
+            1,
+        );
+    }
+    found
+}
+
+/// Look for .app bundles in a folder and one level of plain sub-folders,
+/// e.g. /Applications/Utilities or /Applications/Adobe Foo/.
+fn find_bundles(
+    dir: &Path,
+    source: AppSource,
+    found: &mut Vec<(PathBuf, AppSource)>,
+    depth: usize,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -227,13 +243,46 @@ fn scan_app_directory(dir: &Path, source: AppSource, apps: &mut Vec<InstalledApp
             continue;
         }
         if path.extension().and_then(|e| e.to_str()) == Some("app") {
-            if let Some(app) = parse_app_bundle(&path, source.clone()) {
-                apps.push(app);
-            }
+            found.push((path, source.clone()));
         } else if depth > 0 {
-            scan_app_directory(&path, source.clone(), apps, depth - 1);
+            find_bundles(&path, source.clone(), found, depth - 1);
         }
     }
+}
+
+/// Ask Spotlight when each app was last opened. The access time of the bundle is no
+/// substitute: backups, indexing and TidyMac's own scans change it.
+fn fill_last_opened(apps: &mut [InstalledApp]) {
+    if apps.is_empty() {
+        return;
+    }
+    let output = std::process::Command::new("/usr/bin/mdls")
+        .args(["-raw", "-name", "kMDItemLastUsedDate"])
+        .args(apps.iter().map(|a| &a.path))
+        .output();
+    if let Ok(out) = output {
+        let dates = parse_last_used(&String::from_utf8_lossy(&out.stdout), apps.len());
+        for (app, date) in apps.iter_mut().zip(dates) {
+            app.last_opened = date;
+        }
+    }
+}
+
+/// `mdls -raw` separates the values by NUL and writes `(null)` for unknown ones.
+/// If the number of values is off, none of them can be attributed.
+fn parse_last_used(raw: &str, expected: usize) -> Vec<Option<SystemTime>> {
+    let values: Vec<&str> = raw.trim_end_matches('\0').split('\0').collect();
+    if values.len() != expected {
+        return vec![None; expected];
+    }
+    values
+        .into_iter()
+        .map(|v| {
+            chrono::DateTime::parse_from_str(v.trim(), "%Y-%m-%d %H:%M:%S %z")
+                .ok()
+                .map(SystemTime::from)
+        })
+        .collect()
 }
 
 /// Parse an .app bundle to extract metadata
@@ -242,10 +291,6 @@ pub fn parse_app_bundle(app_path: &Path, source: AppSource) -> Option<InstalledA
     let info = parse_info_plist(&app_path.join("Contents/Info.plist"));
 
     let app_size = crate::scanner::walker::dir_size(app_path);
-    let last_opened = std::fs::metadata(app_path)
-        .ok()
-        .and_then(|m| m.accessed().ok());
-
     let associated =
         find_associated_files_full(&name, info.bundle_id.as_deref(), info.executable.as_deref());
     let assoc_size: u64 = associated.iter().filter(|a| a.exists).map(|a| a.size).sum();
@@ -270,7 +315,7 @@ pub fn parse_app_bundle(app_path: &Path, source: AppSource) -> Option<InstalledA
         app_size,
         associated_files: associated,
         total_size: app_size + assoc_size,
-        last_opened,
+        last_opened: None, // see fill_last_opened
         source,
     })
 }
@@ -562,6 +607,13 @@ pub fn check_associated(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_used_dates_are_matched_by_position() {
+        let dates = parse_last_used("2026-11-08 18:00:00 +0000\0(null)", 2);
+        assert!(dates[0].is_some() && dates[1].is_none());
+        assert_eq!(parse_last_used("(null)", 2), vec![None, None]);
+    }
 
     #[test]
     fn group_container_matching() {

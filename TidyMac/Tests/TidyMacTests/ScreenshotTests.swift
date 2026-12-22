@@ -23,12 +23,15 @@ final class ScreenshotTests: XCTestCase {
             model.selectedTab = item
             if item == .diskMap { model.openDiskMap() }
             try await render(ContentView(viewModel: model), size: CGSize(width: 1120, height: 740)) {
-                try await self.wait(seconds: 45) {
+                try await self.wait(seconds: 150) {
                     ![model.apps.isLoading, model.orphans.isLoading, model.diskTree.isLoading, model.startup.isLoading,
                       model.privacy.isLoading, model.docker.isLoading, model.history.isLoading].contains(true)
                 }
             }.write(to: output.appendingPathComponent("\(item).png"))
         }
+        // On its own: a window capture leaves out the sidebar's translucent material.
+        try await render(SidebarView(viewModel: model), size: CGSize(width: 220, height: 600)) {}
+            .write(to: output.appendingPathComponent("sidebar.png"))
         try await render(SettingsView(viewModel: model), size: CGSize(width: 540, height: 440)) {}
             .write(to: output.appendingPathComponent("settings.png"))
         let outcome = Outcome(clean: try XCTUnwrap(CleanResult(from: [

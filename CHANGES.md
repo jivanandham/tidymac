@@ -33,12 +33,15 @@
 - `tidymac viz` crashed when nothing could be measured.
 - `--format json` printed text mixed into the JSON for ten commands.
 - Turning on a schedule reported success when launchd had refused it.
+- "Last opened" of an app used the folder's access time, which backups and scans change;
+  it now comes from Spotlight.
 - Volumes were reported as reclaimable Docker space.
 - `config set` accepted any value; it now validates.
 
 ## Under the hood
 - Startup items need one `launchctl` call per domain instead of one per item; Docker
-  one instead of five; storage categories are measured in parallel.
+  one instead of five; storage categories and apps are measured in parallel, and looking
+  for leftovers no longer measures every installed app first.
 - CI compiles and tests the Swift app on every push and uploads the DMG. Formatting and
   Clippy really fail the build now. Releases include CLI archives for `install.sh`.
 - A test compares the Rust exports, both C headers and the Swift declarations.

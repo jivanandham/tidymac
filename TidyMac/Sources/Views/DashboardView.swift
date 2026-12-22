@@ -56,7 +56,7 @@ struct StorageSegment: Identifiable, Equatable {
             explained += rest
         }
         if used > explained {
-            segments.append(StorageSegment(name: "macOS and everything else", size: used - explained, color: Color.gray.opacity(0.55)))
+            segments.append(StorageSegment(name: "macOS and the rest", size: used - explained, color: Color.gray.opacity(0.55)))
         }
         return segments
     }
@@ -265,7 +265,7 @@ private struct ShortcutsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Look closer").font(.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
                 ForEach(items, id: \.page) { item in
                     Button { viewModel.selectedTab = item.page } label: {
                         HStack(spacing: 10) {

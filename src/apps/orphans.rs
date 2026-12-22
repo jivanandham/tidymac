@@ -52,8 +52,8 @@ fn vendor(id: &str) -> String {
 /// Bundle identifiers of every app we can find (installed, Spotlight-indexed, running).
 pub fn known_bundle_ids() -> HashSet<String> {
     let mut ids: HashSet<String> = HashSet::new();
-    for app in super::detector::discover_apps() {
-        if let Some(b) = app.bundle_id {
+    for (path, _) in super::detector::installed_bundles() {
+        if let Some(b) = super::detector::bundle_id_of(&path) {
             ids.insert(b.to_lowercase());
         }
     }

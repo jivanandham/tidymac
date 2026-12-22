@@ -362,7 +362,12 @@ struct OutcomeSheet: View {
             if !outcome.rows.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(outcome.rows) { row in
-                        LabeledContent(row.label) { Text(row.value).fontWeight(.medium).monospacedDigit() }
+                        HStack {
+                            Text(row.label)
+                            Spacer()
+                            Text(row.value).fontWeight(.medium).monospacedDigit()
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .card(padding: 12)
