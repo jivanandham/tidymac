@@ -1,377 +1,88 @@
-<div align="center">
+# TidyMac
 
-# 🧹 TidyMac
-
-### Developer-Aware, Privacy-First macOS Cleanup & Storage Intelligence
-
-**Reclaim 20–50 GB of hidden developer cache space with mathematical safety, APFS awareness, and a native SwiftUI interface.**
+A Mac cleaner that understands developer files. It finds caches, build output and leftovers, shows you what fills your disk, and lets you undo every clean.
 
 [![CI](https://github.com/jivanandham/tidymac/actions/workflows/ci.yml/badge.svg)](https://github.com/jivanandham/tidymac/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Homebrew](https://img.shields.io/badge/brew_install-tidymac-FBB040?logo=homebrew&logoColor=white)](https://github.com/jivanandham/homebrew-tidymac)
-[![Rust](https://img.shields.io/badge/Rust-1.75%2B-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Swift](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](https://swift.org)
-[![macOS](https://img.shields.io/badge/macOS-14%2B_Sonoma-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
 
-<br>
+TidyMac comes as a native Mac app and a command-line tool. Both use the same engine.
 
-```
-┌────────────────────────────────────────────────────────┐
-│  $ tidymac scan --profile developer                    │
-│                                                        │
-│  🔍 Scanning developer caches & build artifacts...     │
-│  ████████████████████████████████████░░  88%           │
-│                                                        │
-│  📦 Xcode DerivedData                  12.3 GB         │
-│  🐳 Docker reclaimable (prune)          8.1 GB         │
-│  📁 node_modules (stale projects)       5.7 GB         │
-│  🐍 Python virtualenvs                  3.2 GB         │
-│  🦀 Cargo target directories            2.8 GB         │
-│  🍺 Homebrew download cache             1.4 GB         │
-│  ─────────────────────────────────────────────         │
-│  💾 Total Reclaimable:                 33.5 GB         │
-└────────────────────────────────────────────────────────┘
-```
+## Install
 
-</div>
-
----
-
-## ⚡ Quick Install
-
-### Homebrew (Recommended)
+**Homebrew** (command-line tool)
 
 ```bash
 brew tap jivanandham/tidymac && brew install tidymac
 ```
 
-### Download DMG Installer
+**App:** download the DMG from [Releases](https://github.com/jivanandham/tidymac/releases), open it and drag TidyMac onto Applications.
 
-Download the latest signed release from [Releases](https://github.com/jivanandham/tidymac/releases) or build it locally:
+## What it does
+
+- **Clean up**: caches, logs, trash and temporary files, plus developer data such as Xcode DerivedData, simulators, `node_modules`, Cargo targets, Gradle, pip and Homebrew caches.
+- **Disk map**: see which folders take up space, and what is in macOS "System Data".
+- **Duplicates**: find identical files and similar photos.
+- **Apps and leftovers**: uninstall an app with all its files, or remove what deleted apps left behind.
+- **Docker**: see what images, containers and build cache use, and clean them.
+- **Privacy**: clear browser caches and cookies.
+- **Startup items**: see and manage what runs when you log in.
+
+## Safe by design
+
+- You review everything before it is removed. Use `--dry-run` to preview.
+- Cleaned files wait in an undo area for 7 days before they are deleted for good.
+- System folders, Keychains, iCloud Drive, Mail, Messages, Photos and `~/.ssh` are never touched.
+- No network connections, no analytics.
+
+## Command line
+
 ```bash
-git clone https://github.com/jivanandham/tidymac.git
-cd tidymac && ./scripts/build-dmg.sh
-# Creates build/TidyMac.dmg
+tidymac scan --profile developer             # find what can be cleaned
+tidymac clean --profile developer --dry-run  # preview a clean
+tidymac clean --profile developer            # clean, with undo
+tidymac undo --last                          # bring the last clean back
+
+tidymac map ~/Library                        # biggest folders
+tidymac dup ~/Pictures --perceptual          # duplicate and similar photos
+tidymac apps remove "Slack" --dry-run        # uninstall an app fully
+tidymac docker --prune                       # clean Docker (volumes are kept)
 ```
 
-<details>
-<summary>📦 Build from source</summary>
+Every command accepts `--format json`. Run `tidymac help` to see all commands.
 
-#### Build CLI (Rust)
-```bash
-git clone https://github.com/jivanandham/tidymac.git
-cd tidymac
-cargo build --release
-sudo cp target/release/tidymac /usr/local/bin/
-```
+### Profiles
 
-#### Run SwiftUI App (Xcode / SwiftPM)
-```bash
-cd tidymac
-./scripts/build-ffi.sh
-cd TidyMac && swift run TidyMacApp
-```
-
-</details>
-
----
-
-## 💡 Why TidyMac?
-
-> **Standard cleaners treat every Mac like an office laptop.**  
-> They wipe browser cookies and user caches, but leave tens of gigabytes of stale build artifacts, unlinked package trees, orphaned containers, and simulator runtimes untouched.
-
-<table>
-<tr>
-<td width="50%">
-
-### 🎯 Developer-Aware
-- **14+ Developer Ecosystems**: Xcode DerivedData, iOS Simulators (via `xcrun simctl`), Android SDK/NDK, Cargo targets, Gradle, Maven, sbt, pip, poetry, conda, Go module caches, Homebrew, and Docker.
-- **Smart Stale Project Detection**: Distinguishes active workspaces from abandoned projects.
-- **System Data Explainer**: Uncovers what constitutes macOS "System Data" (snapshots, Xcode caches, swap, sleep images).
-
-</td>
-<td width="50%">
-
-### 🛡️ Ironclad Safety
-- **Single Deletion Engine**: Every clean, uninstall, and privacy wipe goes through a single safety pipeline with canonical path validation.
-- **Root-Safe & Non-Destructive**: Never deletes a target folder's root (e.g., `~/Library/Caches`). Only purges verified children.
-- **Protected Paths**: System roots, Keychains, iCloud Drive, Mail, Messages, Safari, Photos, and `.ssh` are permanently blocked.
-- **7-Day Undo Window**: Soft delete moves files to `~/.tidymac/staging` before permanent purge.
-- **100% Offline & Private**: Zero network calls, zero analytics, zero telemetry.
-
-</td>
-</tr>
-</table>
-
----
-
-## 📊 Feature Comparison
-
-| Capability | TidyMac | CleanMyMac X / 5 | DaisyDisk | AppCleaner |
-| :--- | :---: | :---: | :---: | :---: |
-| **Developer Caches (Xcode, Simulators, Cargo, Go, npm)** | ✅ Built-in (14+) | ⚠️ Basic Xcode only | ❌ Manual | ❌ |
-| **Combined Native GUI (SwiftUI) & Scriptable CLI** | ✅ Single engine | ❌ GUI only | ❌ GUI only | ❌ GUI only |
-| **Safety Guardrails & Blocklists (Keychains, Mail, Cloud)** | ✅ Strict root-scoped | ⚠️ Partial | ❌ | ⚠️ Partial |
-| **7-Day Soft-Delete & Staging Undo** | ✅ `tidymac undo` | ⚠️ Trash only | ❌ | ⚠️ Trash only |
-| **APFS Clone-Aware Accurate Sizing** | ✅ | ❌ | ❌ | ❌ |
-| **Visual Treemap / Disk Map** | ✅ Drill-down | ⚠️ Bubble graph | ✅ Starburst | ❌ |
-| **Orphaned App Leftovers Detection** | ✅ Receipt-aware | ✅ | ❌ | ⚠️ Interactive only |
-| **Zero Telemetry / 100% Offline** | ✅ Open source | ❌ Cloud telemetry | ❌ Tracking | ✅ |
-| **License & Price** | **Free (MIT)** | ~$40 / yr | $9.99 | Free (Closed) |
-
----
-
-## 🖥️ Native macOS App (SwiftUI)
-
-TidyMac provides a high-performance native macOS interface connected directly to the Rust core via zero-overhead C FFI bindings:
-
-| View | Purpose |
+| Profile | Cleans |
 | :--- | :--- |
-| 📊 **Overview** | What fills the disk, what can be cleaned, and what the undo area still holds |
-| 🔍 **Scan & Clean** | Live progress, search and sort, and per-file review of system, developer and app caches |
-| 🗺️ **Disk Map** | Interactive APFS-aware squarified treemap with drill-down exploration |
-| 👥 **Duplicates** | 4-pass duplicate scanner with perceptual image similarity matching |
-| 📱 **App Uninstaller** | Comprehensive application footprint review and clean uninstaller |
-| 🧩 **Leftovers** | Detect and reclaim residue from previously uninstalled applications |
-| 🐳 **Docker** | Usage by images, containers, volumes and build cache, and cleaning that keeps volumes unless you ask |
-| 🔒 **Privacy** | Cookie, local storage, history, and cache cleaner for 8 major browsers |
-| ⚡ **Startup Items** | Launch agents and daemons, including those whose program is gone |
-| 📜 **History & Undo** | Review prior cleaning sessions with instant single-click restoration |
-| ⚙️ **Settings** | Limits, undo window, exclusions, scheduled reports; shared with the CLI |
+| `quick` | User caches, logs, trash and temporary files |
+| `developer` | Developer tool caches, build output and Docker |
+| `creative` | Render caches, previews and media scratch files |
+| `deep` | All of the above, plus large files and app leftovers |
 
----
+You can add your own profiles in `~/.tidymac/profiles/<name>.toml`. Settings live in `~/.tidymac/config.toml` (`tidymac config show`).
 
-## ⌨️ Command Line Interface
+## Build from source
 
-### 🔍 Scanning
+You need Rust and the Xcode Command Line Tools.
+
 ```bash
-# Standard scan across user caches and temporary data
-tidymac scan
+git clone https://github.com/jivanandham/tidymac.git
+cd tidymac
 
-# Scan with developer profile (Xcode, Docker, node_modules, etc.)
-tidymac scan --profile developer
-
-# Deep scan with individual file paths
-tidymac scan --profile deep --detailed
-
-# Valid JSON on stdout, for every command
-tidymac scan --format json
+cargo build --release           # command-line tool: target/release/tidymac
+./scripts/build-dmg.sh          # Mac app and installer: build/TidyMac.dmg
 ```
 
-### 🧹 Cleaning & Recovery
+Run the tests:
+
 ```bash
-# Dry run: preview what would be cleaned without modifying anything
-tidymac clean --profile developer --dry-run
-
-# Clean with 7-day undo staging safety net (default)
-tidymac clean --profile developer
-
-# Hard clean (permanently delete immediately)
-tidymac clean --profile quick --hard
-
-# Restore the most recent cleanup session
-tidymac undo --last
-
-# List recovery sessions or restore a specific session
-tidymac undo --list
-tidymac undo --session <session-id>
-```
-
-### 🗺️ Storage Analysis & Treemap
-```bash
-# Largest directories in your home folder
-tidymac map
-
-# Drill down into a specific directory up to 3 levels deep
-tidymac map ~/Library --depth 3 --top 20
-
-# Explain hidden macOS "System Data" components
-tidymac system-data
-```
-
-### 👥 Duplicate Detection
-```bash
-# Find exact duplicate files (fast 3-pass hash)
-tidymac dup ~/Documents
-
-# Find visually similar photos using perceptual image hashing
-tidymac dup ~/Pictures --perceptual
-
-# Detailed duplicate report with paths
-tidymac dup ~/Downloads --detailed
-```
-
-### 📱 Applications & Leftovers
-```bash
-# List installed applications sorted by total footprint
-tidymac apps list --sort size
-
-# Inspect an application's associated containers, caches, and preferences
-tidymac apps info "Slack"
-
-# Completely remove an application and its associated files
-tidymac apps remove "Slack" --dry-run
-tidymac apps remove com.tinyspeck.slackmacgap
-
-# Discover residue left behind by uninstalled applications
-tidymac apps orphans
-
-# Safely clean orphaned leftover files
-tidymac apps orphans --clean com.example.oldapp
-```
-
-### 🔒 Privacy Audit
-```bash
-# Scan browser privacy data across 8 major browsers
-tidymac privacy scan
-
-# Preview privacy data cleanup (browser and app cookies, caches; history is never touched)
-tidymac privacy clean --dry-run
-```
-*Supported browsers: Chrome, Safari, Firefox, Arc, Brave, Edge, Opera, and Vivaldi.*
-
-### ⏰ Scheduling & Maintenance
-```bash
-# Install a weekly dry-run report via user launchd
-tidymac schedule install --profile developer --every weekly
-
-# Check scheduled report status
-tidymac schedule status
-
-# Remove scheduled background runs
-tidymac schedule remove
-
-# Free the space of cleans whose undo window is over
-tidymac purge --expired
-```
-
----
-
-### 🐳 Docker
-```bash
-# What Docker stores, and what can go
-tidymac docker
-
-# Remove stopped containers, dangling images and build cache (volumes are kept)
-tidymac docker --prune
-
-# Also remove unused volumes. Their data is lost for good.
-tidymac docker --prune --volumes
-```
-
-### ⚙️ Configuration
-Stored in `~/.tidymac/config.toml` and used by the app, the CLI and scheduled reports alike.
-```bash
-tidymac config show
-tidymac config set default_profile developer
-tidymac config set staging_retention_days 14
-tidymac config set stale_days 60                  # overrides every profile's own limit
-tidymac config set use_custom_thresholds false    # back to the profiles' limits
-tidymac config set auto_purge_expired false       # keep expired cleans until you purge them
-```
-
----
-
-## 🎛️ Cleanup Profiles
-
-TidyMac comes with four built-in profiles and supports fully customized user rules:
-
-| Profile | Level | Scope | Typical Use Case |
-| :--- | :---: | :--- | :--- |
-| 🟢 `quick` | Conservative | User caches, system logs, trash, `$TMPDIR` | Daily upkeep |
-| 🟡 `developer` | Balanced | Dev tool caches, DerivedData, build directories, Docker | Post-coding sessions |
-| 🟠 `creative` | Balanced | Audio/video scratch disks, render caches, image previews | Media editing workflows |
-| 🔴 `deep` | Thorough | Complete scan including large files and unlinked runtimes | Monthly deep recovery |
-
-Custom profile definitions can be placed in `~/.tidymac/profiles/<name>.toml`:
-```toml
-name = "custom"
-description = "Personal workflow rules"
-
-[[rules]]
-path = "~/Downloads"
-min_age_days = 30
-min_size_mb = 100
-extensions = ["dmg", "pkg", "iso"]
-```
-
----
-
-## 🏗️ Architecture & Internals
-
-```
-┌────────────────────────────────────────────────────────┐
-│               Native SwiftUI Frontend                  │
-│   Dashboard │ Scan │ Map │ Duplicates │ Apps │ Privacy │
-├────────────────────────────────────────────────────────┤
-│                 TidyMacBridge.swift                    │  ← Swift ↔ C FFI
-├────────────────────────────────────────────────────────┤
-│               tidymac.h / module.modulemap             │  ← C Declarations
-├────────────────────────────────────────────────────────┤
-│                 libtidymac.dylib                       │  ← Compiled Rust Core
-├────────────────────────────────────────────────────────┤
-│                    Rust Core Engine                    │
-│   • scanner (Walker, DevDetector, Targets, Caching)    │
-│   • cleaner (Deleter, Staging, Manifest, Safety)       │
-│   • duplicates (SizeGroup, FastHash, SHA-256, pHash)   │
-│   • apps (Detector, Receipts, Uninstaller, Orphans)    │
-│   • viz (Treemap, APFS Clones, System Data)            │
-│   • privacy (Browsers, Cookies, Storage, Cleaner)      │
-└────────────────────────────────────────────────────────┘
-```
-
-### Project Structure
-
-```
-tidymac/
-├── Cargo.toml               # Rust dependencies and configuration
-├── src/                     # Core Rust implementation
-│   ├── main.rs              # CLI entry point and subcommands
-│   ├── lib.rs               # Library root
-│   ├── ffi.rs               # C FFI exports for SwiftUI
-│   ├── apps/                # App discovery, receipts, uninstaller, orphans
-│   ├── cleaner/             # Safety-checked deleter, staging, purge, undo
-│   ├── cli/                 # Argument parsing and formatting
-│   ├── common/              # APFS helpers, permissions, config, safety guard
-│   ├── duplicates/          # 4-pass duplicate & perceptual image matching
-│   ├── privacy/             # Multi-browser privacy scanner & cleaner
-│   ├── profiles/            # Built-in and custom profile parsers
-│   ├── scanner/             # Walker, developer detection, target catalog
-│   ├── startup/             # Login item manager
-│   └── viz/                 # Squarified treemap & System Data inspector
-├── TidyMac/                 # Native SwiftUI Application
-│   ├── Package.swift        # Swift package manifest
-│   ├── Sources/             # SwiftUI views, view models, and bridge
-│   ├── Libraries/           # FFI dylib, C headers, and modulemap
-│   └── Tests/               # Swift test suite
-├── ffi/                     # C header definitions
-├── profiles/                # Default profile presets
-├── scripts/                 # Build, FFI, and DMG packaging scripts
-└── tests/                   # Rust integration tests
-```
-
----
-
-## 🛠️ Development & Testing
-
-### Running Tests
-```bash
-# Run Rust unit and integration test suite
 cargo test
-
-# Run Swift bridge and model tests
-cd TidyMac && swift test
+cd TidyMac && swift test        # needs Xcode
 ```
 
-### Full DMG Build Pipeline
-```bash
-# Builds native Rust FFI dylib, compiles Swift app, code signs, and produces DMG
-./scripts/build-dmg.sh
-```
+The engine is written in Rust (`src/`), and the app in SwiftUI (`TidyMac/`). They talk through a C interface (`ffi/`).
 
----
+## License
 
-## 📄 License
-
-This project is licensed under the [MIT License](LICENSE). Built with ❤️ for the macOS developer community.
+[MIT](LICENSE)
